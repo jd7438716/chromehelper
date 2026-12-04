@@ -51,7 +51,7 @@
 
         const pick = (kw) => {
           const line = snap.elements.split('\n').find((l) => l.includes(kw));
-          const m = line && /\[(e\d+_\d+)\]/.exec(line);
+          const m = line && /\[(e[a-z0-9]+_\d+_\d+)\]/.exec(line);
           return m ? m[1] : null;
         };
         const shadowBtn = pick('shadow-按钮');
@@ -76,10 +76,27 @@
         PAGE.clickElement(frameBtn);
         t('点击 iframe 内按钮生效', frameClicked);
 
-        // 重新快照 → 旧 id 必须失效且报错可读
+        // 再快照一次：同一元素必须保持同一 id（否则「输入完再点按钮」就会拿到失效 id）
+        const snap2 = PAGE.snapshotPage(150, 'full');
+        const pickNew = (kw) => {
+          const line = snap2.elements.split('\n').find((l) => l.includes(kw));
+          const m = line && /\[(e[a-z0-9]+_\d+_\d+)\]/.exec(line);
+          return m ? m[1] : null;
+        };
+        t('同一元素跨快照保持同一 id', pickNew('shadow-按钮') === shadowBtn, pickNew('shadow-按钮') + ' vs ' + shadowBtn);
+
+        let stillOk = false;
+        try { PAGE.clickElement(shadowBtn); stillOk = true; } catch (e) { stillOk = false; }
+        t('旧 id 仍然可用（不再因快照换代而失效）', stillOk);
+
+        // 元素真被移除后，id 必须失效
+        sr.innerHTML = '';
         PAGE.snapshotPage(150, 'full');
-        const staleErr = errOf(() => PAGE.clickElement(shadowBtn));
-        t('旧 id 失效并给出可操作提示', /重新|snapshot/.test(staleErr), staleErr);
+        const goneErr = errOf(() => PAGE.clickElement(shadowBtn));
+        t('元素被移除后 id 失效并提示', /重新|snapshot|移除/.test(goneErr), goneErr);
+
+        // 复原 shadow 内容，供后面的序列化测试使用
+        sr.innerHTML = '<div><button id="sb">shadow-按钮</button><input id="si" placeholder="shadow-输入框" /></div>';
 
         const ghostErr = errOf(() => PAGE.clickElement('e9999'));
         t('不存在的 id 提示重新快照', /重新|snapshot|格式/.test(ghostErr), ghostErr);
@@ -97,7 +114,7 @@
         t('[序列化] snapshotPage 可独立执行', !!snap2 && snap2.count > 0, 'count=' + (snap2 && snap2.count));
         const pick2 = (kw) => {
           const line = snap2.elements.split('\n').find((l) => l.includes(kw));
-          const m = line && /\[(e\d+_\d+)\]/.exec(line);
+          const m = line && /\[(e[a-z0-9]+_\d+_\d+)\]/.exec(line);
           return m ? m[1] : null;
         };
         const sid = pick2('shadow-按钮');

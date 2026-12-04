@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>标签页 A · 跨标签测试</title>
+  <style>
+    body { font: 14px/1.7 -apple-system, "Segoe UI", "PingFang SC", sans-serif; padding: 24px; max-width: 640px; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .tag { display: inline-block; background: #eef1ff; color: #4d6bfe; border-radius: 6px; padding: 1px 8px; font-size: 12px; }
+    button, input { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid #d8d8de; }
+    button { background: #4d6bfe; color: #fff; border-color: transparent; cursor: pointer; }
+    input { width: 240px; }
+    pre { background: #f6f6f8; padding: 10px; border-radius: 8px; min-height: 60px; white-space: pre-wrap; }
+    p { color: #666; }
+  </style>
+</head>
+<body>
+  <h1>标签页 A</h1>
+  <p><span class="tag">跨标签测试</span> 这个页面用来验证助手有没有真的操作到「A」而不是别的标签页。</p>
+
+  <p>
+    <button id="mark">在 A 里点一下</button>
+    <input id="inp" placeholder="A 的输入框" />
+  </p>
+
+  <p>点击/输入记录（只有被真正操作时才会增加）：</p>
+  <pre id="log">（暂无）</pre>
+
+  <script>
+    const log = document.getElementById('log');
+    let n = 0;
+    const write = (s) => { if (n === 0) log.textContent = ''; log.textContent += ++n + '. ' + s + '\n'; };
+    document.getElementById('mark').addEventListener('click', () => write('A 的按钮被点击 ' + new Date().toLocaleTimeString()));
+    document.getElementById('inp').addEventListener('change', (e) => write('A 的输入框被写入「' + e.target.value + '」'));
+  </script>
+</body>
+</html>
