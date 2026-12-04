@@ -758,7 +758,7 @@
       del.onclick = async () => {
         S.mcp.servers = S.mcp.servers.filter((x) => x.id !== s.id);
         await save({ mcp: S.mcp });
-        await mcpClient.refresh();
+        await mcpClient.refresh({ force: true });
         renderMcp();
       };
       acts.appendChild(del);
@@ -773,7 +773,7 @@
     renderMcp();
   };
   $('#btnMcpClose').onclick = () => $('#mcp').close();
-  $('#btnMcpRefresh').onclick = async () => { await mcpClient.refresh(); renderMcp(); };
+  $('#btnMcpRefresh').onclick = async () => { await mcpClient.refresh({ force: true }); renderMcp(); };
   $('#btnMcpAdd').onclick = async () => {
     const name = $('#mcpName').value.trim() || 'mcp';
     const url = $('#mcpUrl').value.trim();
@@ -793,7 +793,7 @@
     $('#mcpUrl').value = '';
     $('#mcpHeaders').value = '';
     appendNotice(`已添加「${name}」，发现 ${probe.toolCount} 个工具` + (probe.sample.length ? '：' + probe.sample.join('、') : ''));
-    await mcpClient.refresh();
+    await mcpClient.refresh({ force: true });
     renderMcp();
   };
 

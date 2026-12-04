@@ -108,6 +108,37 @@ try {
     ok('两个好的都连上', c.status().filter((s) => s.ok).length === 2);
     ok('坏的不影响好的', c.tools().length === 6);
   }
+  console.log('\n[7] 工具列表缓存 + list_changed');
+  {
+    const stats = async () => (await fetch(`http://127.0.0.1:${PORT}/__stats`)).json();
+    const servers = [mk(`http://127.0.0.1:${PORT}/mcp`, 'cache')];
+    const dirtyEvents = [];
+    const c = MCP.createClient({ getServers: () => servers, onToolsChanged: (s) => dirtyEvents.push(s.id) });
+
+    const first = await c.refresh();
+    ok('首次 refresh 拉到 3 个工具', first[0].ok && first[0].tools.length === 3, first[0].error);
+    const s1 = await stats();
+
+    const second = await c.refresh();
+    const s2 = await stats();
+    ok('TTL 内第二次 refresh 不再 tools/list', s2.toolsList === s1.toolsList, `tools/list ${s1.toolsList} → ${s2.toolsList}`);
+    ok('命中缓存时标注 cached', second[0].cached === true);
+
+    const add = await (await fetch(`http://127.0.0.1:${PORT}/__control/add-tool`, { method: 'POST' })).json();
+    ok('控制面加了工具并广播了通知', add.ok && add.delivered >= 1, JSON.stringify(add));
+    await sleep(400);
+    ok('收到 list_changed 回调', dirtyEvents.length >= 1, 'events=' + dirtyEvents.length);
+
+    const after = await c.refresh();
+    ok('通知后 refresh 拿到新工具（4 个）', after[0].tools.length === 4, 'tools=' + after[0].tools.length);
+    const late = c.tools().find((t) => t.name.endsWith('__late'));
+    ok('新工具可以直接调用', late ? (await late.run({})) === 'late-ok' : false);
+
+    const s3 = await stats();
+    await c.refresh({ force: true });
+    const s4 = await stats();
+    ok('force 刷新绕过缓存', s4.toolsList > s3.toolsList, `tools/list ${s3.toolsList} → ${s4.toolsList}`);
+  }
 } finally {
   srv.kill();
 }

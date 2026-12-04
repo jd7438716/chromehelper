@@ -172,8 +172,27 @@ await sleep(500);
 const logAfterTop = await logOf();
 ok('主 frame 的日志增加', /主页面按钮被点击/.test(logAfterTop), logAfterTop.replace(/\n/g, ' | ').slice(0, 140));
 
-// ── 6. 审批门禁也要打到正确的 frame（读不到元素信息就不该放行）──
-console.log('\n[6] 审批门禁走同一路由');
+// ── 5b. 滚动要能落到 frame 内部 ──
+console.log('\n[5b] 滚 frame 内部');
+const crossFrameNo = Number((String(snap).match(/\[frame#(\d+)\][^\n]*跨域按钮/) || [])[1]);
+const scrollRes = await pp.evalAsync(`
+  const { host } = window.__APP__;
+  const tool = host.tools.find((t) => t.name === 'browser_scroll');
+  try { return { ok: true, out: String(await tool.run({ dy: 400, frame: ${Number.isFinite(crossFrameNo) ? crossFrameNo : 0} })) }; }
+  catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+`);
+ok('browser_scroll 支持 frame 参数', scrollRes.ok, scrollRes.ok ? String(scrollRes.out).slice(0, 70) : scrollRes.error);
+
+const scrollState = await pp.evalAsync(`
+  const [t] = await chrome.tabs.query({ url: ${JSON.stringify(FIXTURE)} });
+  const res = await chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, func: function () { return { y: Math.round(window.scrollY), sameTop: window === window.top }; } });
+  const main = res.find((r) => r.frameId === 0);
+  const sub = res.find((r) => r.result && !r.result.sameTop && r.result.y > 0);
+  return { mainY: main && main.result && main.result.y, subY: sub && sub.result && sub.result.y };
+`);
+ok('滚动发生在子 frame 内部，主页面没动', scrollState.mainY === 0 && scrollState.subY > 0, JSON.stringify(scrollState));
+
+// ── 6. 审批门禁也要打到正确的 frame（读不到元素信息就不该放行）──console.log('\n[6] 审批门禁走同一路由');
 const crossLink = idOf('跨域链接');
 const authRead = await pp.evalAsync(`
   const { host } = window.__APP__;

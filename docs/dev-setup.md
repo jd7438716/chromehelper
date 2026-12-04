@@ -38,7 +38,7 @@ Copy-Item .env.example .env
 | 纯逻辑单测 | `node dev/test-compact.mjs`<br>`node dev/test-skills.mjs`<br>`node dev/test-mcp.mjs` | 无 | 压缩切点、Skill 解析、MCP 客户端 |
 | 页面能力 | 浏览器打开 `http://127.0.0.1:8099/dev/fixtures/dom-test.html` | preview 服务器 | DOM 穿透、id 稳定性、序列化执行、逐帧扫描（22 项） |
 | UI + 运行时 | `http://127.0.0.1:8099/dev/preview.html?key=…` | preview 服务器 | 侧栏 UI、agent 循环（chrome.* 被 stub） |
-| **真浏览器 E2E（跨域 frame）** | `node dev/e2e-frames.mjs 9333` | Edge 实例 + preview 服务器 | 跨域 / 二级跨域 iframe 的读、点、输入，id→frame 路由，审批门禁（24 项，不花钱） |
+| **真浏览器 E2E（跨域 frame）** | `node dev/e2e-frames.mjs 9333` | Edge 实例 + preview 服务器 | 跨域 / 二级跨域 iframe 的读、点、输入，id→frame 路由，审批门禁（26 项，不花钱） |
 | **真浏览器 E2E（跨窗口）** | `node dev/e2e-windows.mjs 9333` | Edge 实例 + preview 服务器 | 多窗口列表、跨窗口切目标、后台接管不抢焦点、指定窗口开页（16 项，不花钱） |
 | **真浏览器 E2E（模型）** | `node dev/e2e-edge.mjs 9333` | Edge 实例 + `.env` + preview 服务器 | 扩展真实装载、真实模型对话、真实页面操作（12 项） |
 
@@ -51,7 +51,7 @@ preview 服务器：`node dev/serve.mjs`（监听 8099）。
 ```powershell
 node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh    # 打印 pid 与端口，默认 9333
-node dev/e2e-frames.mjs 9333                  # 跨域 iframe：不调模型，24 项
+node dev/e2e-frames.mjs 9333                  # 跨域 iframe：不调模型，26 项
 node dev/e2e-windows.mjs 9333                 # 跨窗口：不调模型，16 项
 node dev/e2e-edge.mjs 9333                    # 模型端到端：12 项，会真实调 DeepSeek
 taskkill /PID <pid> /T /F                     # 用完关掉

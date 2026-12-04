@@ -3,7 +3,7 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-04（0.5.0：跨域 iframe + 跨窗口已落地），扩展版本 `0.5.0`。
+> 最后更新：2026-12-04（0.6.0：跨域 iframe + 跨窗口 + MCP 增量），扩展版本 `0.6.0`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
@@ -31,7 +31,7 @@ node dev/build.mjs
 # 4. 验证没坏（三层，全部应绿）
 node dev/test-compact.mjs    # 19
 node dev/test-skills.mjs     # 24
-node dev/test-mcp.mjs        # 18
+node dev/test-mcp.mjs        # 26
 ```
 
 真浏览器端到端见第 6 节（需要额外起 Edge 实例）。
@@ -87,7 +87,9 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   + `web_search` / `read_url` / `load_skill` + MCP 动态工具
 - **Chat 模式**：服务端联网搜索（`deepseek_web_search`，**免服务费**）
 - **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 2 个
-- **MCP**：Streamable HTTP，支持 JSON 与 SSE 响应、`Mcp-Session-Id`、会话过期自动重握手
+- **MCP**：Streamable HTTP，支持 JSON 与 SSE 响应、`Mcp-Session-Id`、会话过期自动重握手；
+  工具列表按 30s TTL 复用（不再每轮 `tools/list`），服务器 `notifications/tools/list_changed`
+  通过 GET 通知流实时失效（0.6.0）
 - **上下文压缩**：超 24k token 把旧轮次压成摘要注入 system
 - **安全**：三档权限（严格/标准/自动）+ 站点规则 + 四级动作分级（read/submit/payment/forbidden）+ 审批决策写进工具结果
 - **跨标签**：目标标签页是**显式状态**，`switch_tab({focus:false})` 后台接管不抢前台
@@ -95,8 +97,9 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   支持 `windowId`；目标窗口在后台时读写照常生效，`focus:true` 才会把窗口拉到前台
 - **DOM**：open shadow root + 同源 iframe 穿透；元素 id 按身份复用
 - **跨域 iframe**（0.4.0）：`allFrames` 逐帧扫描，跨域 / 二级跨域 frame 里的元素带 `[frame#N]`
-  出现在快照里，点击/输入/审批按「id → frameId」路由到元素所在 frame；
-  单次最多 12 个 frame、200 行元素；`sandbox` 且无 `allow-scripts` 的框架读得到、点了无反应（沙箱语义）
+  出现在快照里，点击/输入/审批按「id → frameId」路由到元素所在 frame；`browser_scroll({frame:N})`
+  可以滚 frame 内部；单次最多 12 个 frame、200 行元素；
+  `sandbox` 且无 `allow-scripts` 的框架读得到、点了无反应（沙箱语义）
 
 ---
 
@@ -177,7 +180,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
    子帧元素行加 `[frame#N]` 前缀，头部给 `[frame#N] host（跨域/同源）` 索引
 4. 任一子帧首次快照返回全量时，整体退回全量（避免增量/全量混在一张快照里）
 5. 测试：`dev/fixtures/frames.html`（127.0.0.1 主页面 + `localhost` 跨域 + 二级跨域 + sandbox 框架）、
-   `dev/e2e-frames.mjs` 24 项断言（不调模型、免费），dom-test 增了 `ids` 与 `topOnly` 两条
+   `dev/e2e-frames.mjs` 26 项断言（不调模型、免费），dom-test 增了 `ids` 与 `topOnly` 两条
 
 ### ✅ 已完成（0.5.0，原 P1）· 跨窗口
 
@@ -193,10 +196,22 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - 踩坑：`chrome.windows.create({focused:true})` 在自动化环境里不一定真的聚焦，
   断言前要显式 `chrome.windows.update({focused:true})` 建立基线，否则"没抢焦点"这类断言会假失败
 
-### P0 · MCP 增量与 OAuth
+### ✅ 已完成（0.6.0）· MCP 工具列表增量
 
-- `notifications/tools/list_changed` 未处理，每轮 `refresh()` 重拉全部工具列表（多一次往返）
-- 只支持静态 Header 鉴权，OAuth 类服务器（GitHub/Slack）接不了
+- 工具列表按 **30s TTL 复用**：`refresh()` 命中缓存时直接返回上次的列表（entry 带 `cached: true`），
+  不再每轮 `tools/list`；显式操作（刷新按钮 / 增删服务器）用 `refresh({ force: true })` 绕过
+- 握手时记录服务器的 `capabilities.tools.listChanged`，为真才开 **GET 通知流**（`text/event-stream`）；
+  收到 `notifications/tools/list_changed` 就把该服务器标记为脏，下一次 `refresh()` 才重拉
+- 服务器不支持 GET / 流断了：静默退化为 TTL 失效，不打扰用户
+- 验证：`dev/test-mcp.mjs` 26 项（新增「TTL 内不重复 tools/list」「通知后拿到新工具」「force 绕过缓存」）。
+  测试服务器加了 GET 通知流、`POST /__control/add-tool`（动态加工具并广播）、`GET /__stats`（tools/list 计数）
+
+### P0 · MCP OAuth
+
+只支持静态 Header 鉴权，GitHub / Slack 这类 OAuth 服务器接不了。要做需要：
+- 回调页（扩展页里开一个 redirect 窗口）+ `chrome.identity.launchWebAuthFlow`
+- token 存 `chrome.storage.local`，过期前刷新；`Authorization: Bearer` 只对**该服务器**生效
+- 注意：token 是密钥，绝不能进日志/工具结果（参照 4.4）
 
 ### P1 · 产品化缺口（不在原 README 待办里）
 
@@ -205,7 +220,6 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - **上架准备**：隐私政策、`<all_urls>` 权限说明、审核材料
 - **E2E 不抓控制台异常**：`dev/e2e-edge.mjs` / `e2e-frames.mjs` / `e2e-windows.mjs` 都只断言工具调用和页面日志，
   侧栏页抛的 `Runtime.exceptionThrown` 没人管（旧 `dev/e2e.mjs` 有这段逻辑，可移植）
-- **跨域 frame 的滚动**：`browser_scroll` 只滚主 frame，iframe 内部滚动还没做
 
 ### 已知无解
 
@@ -230,7 +244,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 ```bash
 node dev/test-compact.mjs   # 19 项
 node dev/test-skills.mjs    # 24 项
-node dev/test-mcp.mjs       # 18 项（自带测试服务器，会自己拉起）
+node dev/test-mcp.mjs       # 26 项（自带测试服务器，会自己拉起）
 ```
 
 ### 6.2 页面能力（改 page-fns.js 必跑）
@@ -256,7 +270,7 @@ node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh
 
 # c. 跑三套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
-node dev/e2e-frames.mjs 9333     # 跨域 iframe，24 项，不调模型（免费）
+node dev/e2e-frames.mjs 9333     # 跨域 iframe，26 项，不调模型（免费）
 node dev/e2e-windows.mjs 9333    # 跨窗口，16 项，不调模型（免费）
 node dev/e2e-edge.mjs 9333       # 模型端到端，12 项，key 从 .env 读
 
@@ -283,9 +297,9 @@ taskkill /PID <pid> /T /F
 
 ```
 commit      以 git log -1 为准（本轮动了 lib/ 与 docs/）
-version     0.5.0
-dist/       16 个文件，约 134 KB（zip 后约 46 KB）
-测试        19 + 24 + 18 = 61 单测；22 页面断言；24 跨域 frame；16 跨窗口；12 模型 E2E
+version     0.6.0
+dist/       16 个文件，约 137 KB（zip 后约 47 KB）
+测试        19 + 24 + 26 = 69 单测；22 页面断言；26 跨域 frame；16 跨窗口；12 模型 E2E
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。
