@@ -3,7 +3,7 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-04（0.4.0，跨域 iframe 已落地），扩展版本 `0.4.0`。
+> 最后更新：2026-12-04（0.5.0：跨域 iframe + 跨窗口已落地），扩展版本 `0.5.0`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
@@ -72,7 +72,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 
 | 脚本 | 状态 |
 |---|---|
-| `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
+| `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `e2e-windows.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
 | `start-edge.ps1` | 起独立 Edge 给 E2E 用（只开调试端口，扩展由脚本装载） |
 | `ext-id.mjs` | 取扩展 id + 确认扩展页真能用（SW 休眠 / 被浏览器阻止都靠它兜底） |
 | `preview.html` + `preview-host.js` | 把侧栏当普通网页跑（stub 掉 `chrome.*`，页面读写是假的），不装扩展就能调 UI |
@@ -91,6 +91,8 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 - **上下文压缩**：超 24k token 把旧轮次压成摘要注入 system
 - **安全**：三档权限（严格/标准/自动）+ 站点规则 + 四级动作分级（read/submit/payment/forbidden）+ 审批决策写进工具结果
 - **跨标签**：目标标签页是**显式状态**，`switch_tab({focus:false})` 后台接管不抢前台
+- **跨窗口**（0.5.0）：`list_tabs` 按窗口分组列出全部窗口并标出聚焦窗口；`switch_tab`/`open_tab`
+  支持 `windowId`；目标窗口在后台时读写照常生效，`focus:true` 才会把窗口拉到前台
 - **DOM**：open shadow root + 同源 iframe 穿透；元素 id 按身份复用
 - **跨域 iframe**（0.4.0）：`allFrames` 逐帧扫描，跨域 / 二级跨域 frame 里的元素带 `[frame#N]`
   出现在快照里，点击/输入/审批按「id → frameId」路由到元素所在 frame；
@@ -177,24 +179,31 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 5. 测试：`dev/fixtures/frames.html`（127.0.0.1 主页面 + `localhost` 跨域 + 二级跨域 + sandbox 框架）、
    `dev/e2e-frames.mjs` 24 项断言（不调模型、免费），dom-test 增了 `ids` 与 `topOnly` 两条
 
-### P0 · 跨窗口
+### ✅ 已完成（0.5.0，原 P1）· 跨窗口
 
-现在所有工具都用 `chrome.tabs.query({ currentWindow: true })` 和
-`lastFocusedWindow`，只能操作当前窗口。要支持多窗口需要：
-- `browser_list_tabs` 增加 `windowId` 维度（现在打平了）
-- 目标 tab 记录里带上 windowId，`switch_tab` 时聚焦对应窗口
+- `browser_list_tabs` 改成按窗口分组列出**所有窗口**，标出「当前聚焦」「操作目标在这个窗口」
+  「窗口内活动」；最多 6 个窗口 × 每窗 40 个标签页，超出会写明省略了多少
+- `browser_switch_tab` 支持 `windowId`（`index` 默认按当前聚焦窗口解析，可指定窗口）；
+  `focus:true` 会 `chrome.windows.update({focused:true})` 把那个窗口拉到前台，回报里带窗口号
+- `browser_open_tab` 支持 `windowId`（开在指定窗口），回报带窗口号
+- `browser_close_tab` 会额外说明「是该窗口最后一个标签页，窗口已一并关闭」
+- **实测结论**：脚本注入不依赖窗口焦点 —— 目标窗口在后台时，`snapshot` 与 `click` 照常生效；
+  所以"跨窗口读内容"可以完全不打搅用户（`focus:false`）
+- 验证：`dev/e2e-windows.mjs` 16 项（造两个窗口、后台接管、前台聚焦、指定窗口开页、index 解析、清理）
+- 踩坑：`chrome.windows.create({focused:true})` 在自动化环境里不一定真的聚焦，
+  断言前要显式 `chrome.windows.update({focused:true})` 建立基线，否则"没抢焦点"这类断言会假失败
 
-### P1 · MCP 增量与 OAuth
+### P0 · MCP 增量与 OAuth
 
 - `notifications/tools/list_changed` 未处理，每轮 `refresh()` 重拉全部工具列表（多一次往返）
 - 只支持静态 Header 鉴权，OAuth 类服务器（GitHub/Slack）接不了
 
-### P2 · 产品化缺口（不在原 README 待办里）
+### P1 · 产品化缺口（不在原 README 待办里）
 
 - **会话导出/搜索**：现在会话只在 `chrome.storage.local`，无法分享或检索
 - **成本可见性**：有单轮 token 计数，没有累计/预估
 - **上架准备**：隐私政策、`<all_urls>` 权限说明、审核材料
-- **E2E 不抓控制台异常**：`dev/e2e-edge.mjs` / `dev/e2e-frames.mjs` 都只断言工具调用和页面日志，
+- **E2E 不抓控制台异常**：`dev/e2e-edge.mjs` / `e2e-frames.mjs` / `e2e-windows.mjs` 都只断言工具调用和页面日志，
   侧栏页抛的 `Runtime.exceptionThrown` 没人管（旧 `dev/e2e.mjs` 有这段逻辑，可移植）
 - **跨域 frame 的滚动**：`browser_scroll` 只滚主 frame，iframe 内部滚动还没做
 
@@ -246,8 +255,9 @@ node dev/serve.mjs
 node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh
 
-# c. 跑两套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
+# c. 跑三套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
 node dev/e2e-frames.mjs 9333     # 跨域 iframe，24 项，不调模型（免费）
+node dev/e2e-windows.mjs 9333    # 跨窗口，16 项，不调模型（免费）
 node dev/e2e-edge.mjs 9333       # 模型端到端，12 项，key 从 .env 读
 
 # d. 收尾
@@ -273,9 +283,9 @@ taskkill /PID <pid> /T /F
 
 ```
 commit      以 git log -1 为准（本轮动了 lib/ 与 docs/）
-version     0.4.0
-dist/       16 个文件，约 131 KB（zip 后约 45 KB）
-测试        19 + 24 + 18 = 61 单测；22 页面断言；24 跨域 frame E2E；12 模型 E2E
+version     0.5.0
+dist/       16 个文件，约 134 KB（zip 后约 46 KB）
+测试        19 + 24 + 18 = 61 单测；22 页面断言；24 跨域 frame；16 跨窗口；12 模型 E2E
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。

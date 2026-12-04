@@ -18,11 +18,15 @@ if (-not (Test-Path $edge)) { $edge = "C:\Program Files\Microsoft\Edge\Applicati
 if (-not (Test-Path $edge)) { Write-Error "找不到 msedge.exe，请手动改路径"; exit 1 }
 
 if ($Fresh) {
-  # 先关掉还在用这个 profile 的 Edge，否则目录删不干净、新实例也会起不来
-  Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" |
-    Where-Object { $_.CommandLine -and $_.CommandLine -like "*$Profile*" } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-  Start-Sleep -Seconds 2
+  # 先关掉还在用这个 profile 的 Edge。必须确认它们真的退干净，否则目录删一半、新实例起不来
+  for ($i = 0; $i -lt 20; $i++) {
+    $alive = Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" |
+      Where-Object { $_.CommandLine -and $_.CommandLine -like "*$Profile*" }
+    if (-not $alive) { break }
+    $alive | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 500
+  }
+  Start-Sleep -Milliseconds 800
   if (Test-Path $Profile) {
     Write-Host "删除旧 profile: $Profile"
     Remove-Item -Recurse -Force $Profile -ErrorAction SilentlyContinue
