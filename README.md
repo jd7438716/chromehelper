@@ -4,7 +4,7 @@
 
 **能看见页面的侧边栏 AI —— 读懂你正在看的页面，动手操作，但危险动作先问你**
 
-`Manifest V3` · `零运行时依赖` · `跨域 iframe` · `Skill / MCP 可扩展` · `MIT`
+`Manifest V3` · `零运行时依赖` · `跨域 iframe` · `Skill 可扩展` · `MIT`
 
 </div>
 
@@ -18,7 +18,7 @@
 - **做** —— 按 id 点按钮、填输入框，走真实事件（原生 setter + `input` / `change`），不是伪造的 DOM 操作
 - **管** —— 支付、下单、提交这类动作先过门禁和审批卡；模型自述"这个按钮很安全"不算数
 
-加能力有两条不用改核心代码的路：写一个 Markdown 就是 **Skill**，填一个 URL 就接上 **MCP** 工具服务器。
+加能力不用改核心代码：写一个 Markdown 就是 **Skill**。
 
 ## 快速开始
 
@@ -39,7 +39,7 @@ node dev/build.mjs
 
 想先看看它长什么样、又不想花 token：`node dev/serve.mjs`，然后打开 <http://127.0.0.1:8099/dev/preview.html>。
 
-preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、MCP、UI 全部是产品代码**，页面换成一个假的京东商品页。参数：`?key=sk-…&mode=agent|chat`。
+preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI 全部是产品代码**，页面换成一个假的京东商品页。参数：`?key=sk-…&mode=agent|chat`。
 
 > 只有跑测试脚本才需要 `.env`：`Copy-Item .env.example .env` 后填 `DEEPSEEK_API_KEY`。细节见 [docs/dev-setup.md](docs/dev-setup.md)。
 
@@ -53,7 +53,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、MCP�
 | **跨域 iframe** | 逐帧扫描主 frame 与所有子 frame（含跨域、含嵌套两级以上）；点的时候按 id→frame 路由到元素所在的 frame |
 | **联网** | `web_search` / `read_url` 调 DeepSeek REST 搜索与抓取 |
 | **长对话** | 超预算自动把老轮次压成工作记录，会话不会撑爆 |
-| **可扩展** | Skill（Markdown 步骤）+ MCP（Streamable HTTP 工具服务器） |
+| **可扩展** | Skill（写一段 Markdown 就加能力，零代码） |
 | **安全阀** | 动作四级分类 + 审批卡 + 站点规则 + 三档权限，绕不过工具层 |
 
 ### 跨标签：目标页是显式状态
@@ -81,7 +81,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、MCP�
 
 | 模式 | 工具集 | 联网方式 | 费用 |
 |---|---|---|---|
-| **Agent** | 9 个浏览器工具 + `web_search` / `read_url` / `load_skill` + MCP 工具 | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
+| **Agent** | 9 个浏览器工具 + `web_search` / `read_url` / `load_skill` | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
 | **Chat** | 只有服务端工具 `deepseek_web_search` / `deepseek_read_url` | 模型在服务端搜索 | **免服务费**，只算 token |
 
 两种模式**硬隔离，不能混用**。这是实测结论，和文档里"可以混用"不一致：Chat Completions 里混装服务端搜索 + 自定义工具会**静默丢弃**服务端搜索；Anthropic 端点上虽然返回 200，但一旦本轮触发深度搜索，模型视野被子搜索工具占据、自定义工具被遮蔽。
@@ -97,7 +97,7 @@ sidepanel.html / .css / .js   侧栏 UI + agent 运行时（会话、流式、�
 ├─ lib/deepseek.js            DeepSeek 客户端 + 流式解析 + REST 搜索/抓取
 ├─ lib/compact.js             上下文压缩（切点规划 + 摘要请求）
 ├─ lib/skills.js              Skill 解析 / 合并 / 索引
-├─ lib/mcp.js                 MCP 客户端（Streamable HTTP）
+├─ lib/session-tools.js       会话导出 / 搜索 / 用量统计（纯函数，可单测）
 ├─ lib/markdown.js            安全 Markdown（先转义再解析）
 └─ lib/page-fns.js            注入页面执行的内联函数（必须完全自包含）
 background.js                 只负责「点图标开侧栏」
@@ -112,15 +112,16 @@ docs/                         开发环境说明、交接文档
 
 | 工具 | 说明 |
 |---|---|
-| `browser_snapshot` | 页面快照：可交互元素（带 id）+ 正文摘要 + 滚动位置，默认增量 |
-| `browser_click` / `browser_type` | 按 id 点击 / 输入，`submit` 可回车提交并等加载 |
-| `browser_scroll` / `browser_navigate` | 滚动 / 在当前操作标签页跳转 |
-| `browser_list_tabs` | 列出当前窗口所有标签页，标出「浏览器活动」与「★ 操作目标」 |
-| `browser_switch_tab` | 切换目标（id 或序号），可 `focus:false` 后台接管 |
-| `browser_open_tab` / `browser_close_tab` | 新开（可后台）/ 关闭标签页 |
+| `browser_snapshot` | 页面快照：可交互元素（带 id）+ 正文摘要 + 滚动位置，默认增量；逐帧扫同源与**跨域** iframe |
+| `browser_click` / `browser_type` | 按 id 点击 / 输入，`submit` 可回车提交并等加载；跨域 frame 里的元素也能操作 |
+| `browser_scroll` / `browser_navigate` | 滚动（可指定 `frame` 滚 iframe 内部）/ 在当前操作标签页跳转 |
+| `browser_list_tabs` | 列出**所有窗口**的标签页，标出「当前聚焦」「操作目标在这个窗口」 |
+| `browser_switch_tab` | 切换目标（id 或 序号+`windowId`，可跨窗口），`focus:false` 后台接管 |
+| `browser_open_tab` / `browser_close_tab` | 新开（可后台、可指定窗口）/ 关闭标签页 |
 | `web_search` / `read_url` | REST 搜索 / 抓取（结果含 `authority`、`rerank_score`） |
 | `load_skill` | 取 Skill 正文（渐进式披露） |
-| `mcp__<server>__<tool>` | MCP 服务器提供的工具 |
+
+**会话**：侧栏 ☰ 里可搜索（标题+正文）、导出 Markdown（单个或全部），底部常驻累计 token，填了单价才显示费用估算。
 
 **元素 id 为什么长这样**：`e{每页随机 token}_{快照代数}_{序号}`，例如 `ehbdm_1_3`。三件事同时成立：
 
@@ -128,12 +129,11 @@ docs/                         开发环境说明、交接文档
 2. **跨快照可复用** —— 元素没变，id 就不变；否则输入完再点按钮就找不到 id，模型只能重跑完整快照
 3. **失效语义明确** —— 元素被移除或页面变了，旧 id 报错并提示重新快照
 
-## 扩展能力的三种方式
+## 扩展能力的两种方式
 
 ```
 ① Skill（零代码）    写一个 .md 就能加能力           ✅ 普通用户
-② MCP 客户端         填个 URL 接外部工具服务器       ✅ 普通用户
-③ 工具源码           往 lib/host-chrome.js 加工具    贡献者
+② 工具源码           往 lib/host-chrome.js 加工具    贡献者
 ```
 
 ### ① Skill
@@ -156,13 +156,9 @@ requires: [browser_snapshot, web_search]
 
 添加方式：侧栏 **✦** → 粘贴导入（立即生效）、从 URL 拉取，或「导出全部」把自定义 skill 拼成一个文件分享。内置示例：`news-digest`、`jd-price-compare`。
 
-### ② MCP
+### ② 工具源码
 
-侧栏 **⛓** → 名称 + URL（可选请求头 JSON）→「添加并测试」，自动握手、列出工具，以 `mcp__<服务器>__<工具>` 挂进 agent。
-
-- 只支持 **Streamable HTTP**：MV3 不能 spawn 子进程，stdio 服务器得先用 `mcp-proxy` 之类转成 HTTP
-- 支持 `application/json` 与 `text/event-stream` 两种响应、`Mcp-Session-Id` 会话、`tools/list` 分页、`isError` 结果
-- 单个服务器连不上只影响它自己，不会拖垮整轮对话
+给模型加一个新动作，就在 `lib/host-chrome.js` 的 `tools` 数组里加一条（`name` / `description` / `input_schema` / `run`）。页面侧的读写函数放 `lib/page-fns.js`，**必须完全自包含** —— 见 [docs/HANDOFF.md](docs/HANDOFF.md) 第 4 节的铁律。
 
 ## 安全模型
 
@@ -174,7 +170,7 @@ requires: [browser_snapshot, web_search]
 | **判定依据** | 执行前注入 `elementMeta(id)` 读 `tag` / `type` / `label`，**不看模型自述** |
 | **权限档位** | 严格（提交类一律确认）/ 标准（按站点规则，未配置则询问）/ 自动（提交类放行）。支付类三档都要确认，密码字段永远拒绝 |
 | **站点规则** | 按域名设 放行 / 询问 / 禁止；审批卡上可一键「本站点始终允许」，但改变不了支付类和密码字段 |
-| **Skill / MCP 绕不过去** | 门禁在工具层。恶意 skill 或 MCP 服务器可以说服模型，但点不动危险按钮 |
+| **Skill 绕不过去** | 门禁在工具层。恶意 skill 可以说服模型，但点不动危险按钮 |
 | **审批可追溯** | 每次拦截/放行都把决策写进工具结果（`（用户已确认 · 提交类 · item.jd.com）`），重渲染、复制对话后仍在 |
 | **数据最小化** | Key 只存在 `chrome.storage.local`；Markdown 先整体转义；链接仅允许 `http/https/mailto/#/` |
 
@@ -191,8 +187,7 @@ node dev/build.mjs           # 产出 dist/（只复制扩展真正需要的文�
 node dev/serve.mjs           # preview 服务器（8099）
 node dev/test-compact.mjs    # 上下文压缩切点与摘要请求（19 项）
 node dev/test-skills.mjs     # Skill 解析 / 合并 / 索引（24 项）
-node dev/test-mcp.mjs        # MCP 客户端端到端（18 项，自带测试服务器）
-node dev/mcp-test-server.mjs # 独立的 MCP 测试服务器（8098）
+node dev/test-sessions.mjs   # 会话导出 / 搜索 / 用量与费用估算（31 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 ```
 
@@ -205,12 +200,13 @@ Chrome 158 移除 `--load-extension` 之后，真扩展只能这么验：**独�
 ```powershell
 node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh     # 打印 pid 与调试端口（默认 9333）
-node dev/e2e-frames.mjs 9333                   # 跨域 iframe：24 项，不调模型、免费
-node dev/e2e-edge.mjs 9333                     # 模型端到端：12 项，真实调 DeepSeek
+node dev/e2e-frames.mjs 9333                   # 跨域 iframe：27 项，不调模型、免费
+node dev/e2e-windows.mjs 9333                  # 跨窗口：17 项，不调模型、免费
+node dev/e2e-edge.mjs 9333                     # 模型端到端：18 项，真实调 DeepSeek
 taskkill /PID <pid> /T /F                      # 用完关掉
 ```
 
-两个脚本的判据都一样：**目标页面自己记录的操作日志**，不看模型自述。`e2e-frames` 用 `dev/fixtures/frames.html`（`127.0.0.1` 与 `localhost` 天然跨域，还能帧套帧，外加一个 `sandbox` 框架验证"某个 frame 注入不可用也不能拖垮整体"）。
+三个脚本的判据都一样：**目标页面自己记录的操作日志**，不看模型自述；另外都会断言侧栏页没有未捕获异常。`e2e-frames` 用 `dev/fixtures/frames.html`（`127.0.0.1` 与 `localhost` 天然跨域，还能帧套帧，外加一个 `sandbox` 框架验证"某个 frame 注入不可用也不能拖垮整体"）。
 
 辅助脚本：`dev/ext-id.mjs`（取扩展 id 并确认扩展页真能用）、`dev/probe-ext-state.mjs`（扩展是「能用」还是「被阻止」）、`dev/attach.mjs`（连任意 CDP 端口看 target）、`dev/probe-cdp3.mjs`（枚举本机调试端口）。
 
@@ -222,8 +218,8 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
-- 增量快照、上下文压缩、DOM 穿透（22 项）、跨域 iframe（24 项）、跨标签四个工具
-- 模型端到端 12/12、MCP 18 项、Skill 解析 24 项全通过
+- 增量快照、上下文压缩、DOM 穿透（22 项）、跨域 iframe（27 项）、跨窗口（17 项）、跨标签四个工具
+- 会话导出 / 搜索 / 用量与费用估算（31 项单测）、模型端到端 18/18、Skill 解析 24 项全通过
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**
@@ -233,12 +229,9 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 ## 已知限制与路线图
 
-- [ ] **跨窗口** —— 目前只操作当前窗口，其他窗口的标签页看不到
 - [ ] **标签页分组** —— 没有 tab group 管理
 - [ ] **封闭 shadow root**（`mode: "closed"`）—— 标准无法从外部访问
 - [ ] **sandbox frame** —— 未开 `allow-scripts` 的框架可读不可操作（沙箱语义）
-- [ ] **MCP 通知** —— 不处理 `notifications/tools/list_changed`，每轮重新拉工具列表
-- [ ] **OAuth 类 MCP** —— 目前只支持静态请求头鉴权
 - [ ] **截图兜底** —— 需要多模态模型，DeepSeek 文本模型不适用
 - [ ] **Skill 无签名** —— 从 URL 导入时无法验证来源，请先看清内容
 
@@ -257,7 +250,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 ## 排障
 
-设置面板标题右侧有版本号，点 **「运行诊断」** 会就地打印权限、页面注入与 MCP 状态。
+设置面板标题右侧有版本号，点 **「运行诊断」** 会就地打印权限与页面注入状态。
 
 | 现象 | 原因 / 处理 |
 |---|---|
@@ -286,7 +279,6 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 - [deepseek-ai/chat-demo](https://github.com/deepseek-ai/chat-demo)（MIT）— UI 交互形态与 Anthropic 协议选择
 - [nanobrowser](https://github.com/nanobrowser/nanobrowser)（Apache-2.0）— 浏览器控制层三原则：稳定元素引用 / 真实输入 / 动作回执
-- [Model Context Protocol](https://modelcontextprotocol.io) — Streamable HTTP 传输
 - [DeepSeek 联网工具](https://api-docs.deepseek.com/zh-cn/guides/web_tools/) · [Search / Fetch API](https://api-docs.deepseek.com/zh-cn/guides/search/)
 - [Cebian](https://github.com/maotoumao/Cebian)（AGPL-3.0）— pointer 事件序列与 DPR 修正的实现细节
 

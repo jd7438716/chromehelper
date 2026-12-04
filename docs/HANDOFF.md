@@ -3,7 +3,7 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-04（0.8.1：移除 MCP；补图标与上架材料；跨域 iframe / 跨窗口 / 会话导出与用量已落地），扩展版本 `0.8.1`。
+> 最后更新：2026-12-04（0.8.2：图标带「把手」；移除 MCP；不上架）。扩展版本 `0.8.2`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
@@ -73,7 +73,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 | 脚本 | 状态 |
 |---|---|
 | `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `e2e-windows.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
-| `make-icons.py` | 生成 `icons/` 的占位图标（16/32/48/128），有了正式设计直接换 PNG 即可 |
+| `make-icons.py` | 生成 `icons/`：默认 `--variant bubble`（气泡+尾巴=把手）；`--variant pinwheel` 是字面风车+把手，`--preview` 出对比图 |
 | `start-edge.ps1` | 起独立 Edge 给 E2E 用（只开调试端口，扩展由脚本装载） |
 | `ext-id.mjs` | 取扩展 id + 确认扩展页真能用（SW 休眠 / 被浏览器阻止都靠它兜底） |
 | `preview.html` + `preview-host.js` | 把侧栏当普通网页跑（stub 掉 `chrome.*`，页面读写是假的），不装扩展就能调 UI |
@@ -209,9 +209,12 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - 验证：`dev/test-sessions.mjs` 31 项；`dev/e2e-edge.mjs` 加 5 项（底部 token 行、搜索过滤、
   导出内容、导出反馈、填单价才出费用）→ 共 18 项
 
-### P1 · 产品化缺口（剩余）
+### P1 · 明确不做
 
-- **上架准备**：隐私政策、`<all_urls>` 权限说明、审核材料（草稿在 `docs/publish.md`，发布者信息待填）
+- **上架 / 商店发布**：用户明确不需要（不准备开发者账号、隐私政策 URL、正式宣传图）。
+  `docs/privacy.md` 保留为**数据流向说明**（写着只发 `api.deepseek.com`、Key 只在本地、页面快照会外发），
+  不是商店提交材料；`docs/publish.md` 已删除。
+- **MCP**：0.8.0 已整条移除（用不上）。以后要接外部工具，直接往 `lib/host-chrome.js` 加工具。
 
 ### 已知无解
 
@@ -288,9 +291,9 @@ taskkill /PID <pid> /T /F
 ## 7. 当前状态快照
 
 ```
-commit      以 git log -1 为准（0.8.1：去掉 MCP、补图标与上架材料）
-version     0.8.1
-dist/       20 个文件，约 147 KB（含 icons/ 四张图）
+commit      以 git log -1 为准（0.8.2：图标带把手、MCP 移除、不上架）
+version     0.8.2
+dist/       20 个文件，约 137 KB（含 icons/ 四张图）
 测试        19 + 24 + 31 = 74 单测；22 页面断言；27 跨域 frame；17 跨窗口；18 模型 E2E
 ```
 

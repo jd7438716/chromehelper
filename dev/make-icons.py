@@ -1,63 +1,145 @@
-"""生成扩展图标（占位设计，正式设计到位后替换 PNG 即可）。
+"""生成扩展图标。
 
 用法（仓库根目录）：
-    python dev/make-icons.py
+    python dev/make-icons.py                 # 默认变体 bubble → icons/
+    python dev/make-icons.py --variant pinwheel --out .research/icon-pinwheel
+    python dev/make-icons.py --preview .research/icon-preview
 
-产出 icons/icon16.png / 32 / 48 / 128。
-设计：深色圆角方块 + 蓝色对话气泡（气泡里是光标块），与侧栏 UI 的 accent 一致。
+设计说明：
+  风车（Chrome 那种圆盘+叶片）容易和浏览器图标撞脸，所以主体做成「圆角气泡 + 明显的尾巴」——
+  尾巴就是"把手"，一眼能看出是对话/操作的助手，而不是一个风车盘。
 """
+
+import argparse
 import os
 
 from PIL import Image, ImageDraw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "icons")
 
-S = 512                      # 先按 512 画再缩小，边缘更干净
-BG = (17, 18, 24)            # #111218 深色底
-ACCENT = (77, 107, 254)      # #4d6bfe，与 sidepanel.css 的 accent 一致
-ACCENT_DIM = (59, 79, 216)
-WHITE = (245, 247, 255)
-CURSOR = (17, 18, 24)
+BG = (17, 18, 24)             # #111218 深底
+ACCENT = (77, 107, 254)       # #4d6bfe（与 sidepanel.css 一致）
+ACCENT_2 = (94, 123, 255)
+WHITE = (246, 248, 255)
 
 
-def rrect(draw, box, radius, fill):
-    draw.rounded_rectangle(box, radius=radius, fill=fill)
+def _rrect(d, box, radius, fill):
+    d.rounded_rectangle(box, radius=radius, fill=fill)
 
 
-def draw_icon():
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+def _bubble(size):
+    """气泡 + 尾巴（把手）。尺寸越小，细节越少。"""
+    s = size
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
-    # 外底：圆角方块（留一点内缩，系统圆角遮罩下不露白边）
-    rrect(d, (24, 24, S - 24, S - 24), 112, BG)
+    # 外底：圆角方块，内缩一点，避免系统圆角遮罩白边
+    inset = round(s * 0.045)
+    _rrect(d, (inset, inset, s - inset, s - inset), round(s * 0.22), BG)
 
-    # 蓝色气泡
-    bx0, by0, bx1, by1 = 96, 112, S - 96, S - 176
-    rrect(d, (bx0, by0, bx1, by1), 76, ACCENT)
-    # 气泡尾巴（三角）
-    d.polygon([(150, by1 - 6), (238, by1 - 6), (150, by1 + 92)], fill=ACCENT)
+    # 气泡主体（略微上移，给尾巴留空间）
+    x0, y0 = round(s * 0.15), round(s * 0.16)
+    x1, y1 = round(s * 0.85), round(s * 0.66)
+    _rrect(d, (x0, y0, x1, y1), round(s * 0.14), ACCENT)
 
-    # 气泡上下两道光，做出一点层次
-    d.rounded_rectangle((bx0 + 26, by0 + 30, bx1 - 26, by0 + 78), radius=24, fill=(255, 255, 255, 46))
-    d.rounded_rectangle((bx0 + 26, by0 + 104, bx1 - 150, by0 + 146), radius=21, fill=(255, 255, 255, 30))
+    # 尾巴 = 把手：从气泡左下伸出，粗一点、斜一点，小尺寸也能看出来
+    tail_x = round(s * 0.30)
+    d.polygon(
+        [
+            (tail_x, y1 - round(s * 0.03)),
+            (tail_x + round(s * 0.20), y1 - round(s * 0.03)),
+            (tail_x - round(s * 0.02), round(s * 0.86)),
+        ],
+        fill=ACCENT,
+    )
 
-    # 光标块：代表"动手操作页面"
-    cx, cy, w, h = S - 232, S - 210, 44, 120
-    d.rounded_rectangle((cx, cy, cx + w, cy + h), radius=18, fill=WHITE)
-    d.rounded_rectangle((cx - 40, cy + h + 26, cx + w + 40, cy + h + 26 + 18), radius=9, fill=(255, 255, 255, 120))
+    # 气泡里的"文字行"
+    if s >= 48:
+        line_h = round(s * 0.075)
+        _rrect(d, (round(s * 0.23), round(s * 0.27), round(s * 0.77), round(s * 0.27) + line_h), line_h // 2, WHITE)
+        _rrect(d, (round(s * 0.23), round(s * 0.44), round(s * 0.58), round(s * 0.44) + line_h), line_h // 2, (255, 255, 255, 170))
+    else:
+        line_h = max(2, round(s * 0.09))
+        _rrect(d, (round(s * 0.24), round(s * 0.32), round(s * 0.76), round(s * 0.32) + line_h), line_h // 2, WHITE)
+
+    # 光标块：代表"动手操作"，小尺寸会糊，所以只在 >=48 画
+    if s >= 48:
+        cw, ch = round(s * 0.085), round(s * 0.32)
+        cx, cy = round(s * 0.62), round(s * 0.60)
+        _rrect(d, (cx, cy, cx + cw, cy + ch), cw // 2, WHITE)
 
     return img
 
 
+def _pinwheel(size):
+    """字面版：四叶风车 + 一根把手（木棍 + 小圆头）。"""
+    s = size
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+
+    inset = round(s * 0.045)
+    _rrect(d, (inset, inset, s - inset, s - inset), round(s * 0.22), BG)
+
+    # 四片叶子：用圆心 + 半径画四分之一圆扇形
+    cx, cy = round(s * 0.5), round(s * 0.40)
+    r = round(s * 0.27)
+    for k in range(4):
+        box = (cx - r, cy - r, cx + r, cy + r)
+        d.pieslice(box, start=90 * k + 12, end=90 * k + 78, fill=ACCENT if k % 2 == 0 else ACCENT_2)
+
+    # 中心
+    d.ellipse((cx - round(s * 0.05), cy - round(s * 0.05), cx + round(s * 0.05), cy + round(s * 0.05)), fill=WHITE)
+
+    # 把手：从中心斜向右下的一根棍 + 圆头
+    hand_w = max(3, round(s * 0.055))
+    x2, y2 = round(s * 0.74), round(s * 0.84)
+    d.line((cx, cy, x2, y2), fill=(232, 226, 210), width=hand_w)
+    knob = round(s * 0.055)
+    d.ellipse((x2 - knob, y2 - knob, x2 + knob, y2 + knob), fill=(232, 226, 210))
+
+    return img
+
+
+VARIANTS = {"bubble": _bubble, "pinwheel": _pinwheel}
+
+
+def render(variant, out_dir, sizes):
+    os.makedirs(out_dir, exist_ok=True)
+    made = []
+    for s in sizes:
+        img = VARIANTS[variant](s)
+        path = os.path.join(out_dir, f"icon{s}.png")
+        img.save(path, "PNG", optimize=True)
+        made.append(path)
+        print(f"{os.path.relpath(path, ROOT)}  {s}x{s}  {os.path.getsize(path)}B")
+    return made
+
+
 def main():
-    os.makedirs(OUT, exist_ok=True)
-    base = draw_icon()
-    for size in (16, 32, 48, 128):
-        out = base.resize((size, size), Image.LANCZOS)
-        path = os.path.join(OUT, f"icon{size}.png")
-        out.save(path, "PNG", optimize=True)
-        print(f"{os.path.relpath(path, ROOT)}  {size}x{size}  {os.path.getsize(path)}B")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--variant", choices=sorted(VARIANTS), default="bubble")
+    ap.add_argument("--out", default=os.path.join(ROOT, "icons"))
+    ap.add_argument("--preview", default="", help="额外输出一张放大预览拼图")
+    ap.add_argument("--sizes", default="16,32,48,128")
+    args = ap.parse_args()
+
+    sizes = [int(x) for x in args.sizes.split(",")]
+    render(args.variant, args.out, sizes)
+
+    if args.preview:
+        thumbs = [VARIANTS[args.variant](s) for s in sizes]
+        pad = 16
+        big = 256
+        w = sum(max(t.width, big) for t in thumbs) + pad * (len(thumbs) + 1)
+        canvas = Image.new("RGBA", (w, big + pad * 2), (245, 246, 250, 255))
+        x = pad
+        for t, s in zip(thumbs, sizes):
+            scaled = t.resize((big, big), Image.NEAREST) if s <= 16 else t.resize((big, big), Image.LANCZOS)
+            canvas.alpha_composite(scaled, (x, pad))
+            x += big + pad
+        os.makedirs(os.path.dirname(args.preview), exist_ok=True)
+        canvas.save(args.preview, "PNG")
+        print(f"预览 → {os.path.relpath(args.preview, ROOT)}")
 
 
 if __name__ == "__main__":
