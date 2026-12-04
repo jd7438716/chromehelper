@@ -1,15 +1,13 @@
 // dev/e2e-edge.mjs — 真 Edge + 真扩展 + 真页面的端到端验证
-// 前置：已用 --load-extension 启动一个带调试端口的 Edge（dev/launch-edge.ps1 或手动）
-// 用法: node dev/e2e-edge.mjs [port]
+// 前置：已用 --load-extension 启动一个带调试端口的 Edge（见 README「真浏览器端到端」）
+// 用法: node dev/e2e-edge.mjs [port]      （key 从 .env 或环境变量读）
+import { loadEnv, requireEnv } from './load-env.mjs';
+
+loadEnv();
+const API_KEY = requireEnv('DEEPSEEK_API_KEY', 'key 只用于让自动化浏览器能调用模型，不会写进仓库。');
+
 const PORT = Number(process.argv[2] || 9333);
 const BASE = `http://127.0.0.1:${PORT}`;
-const API_KEY = process.env.DEEPSEEK_API_KEY;
-if (!API_KEY) {
-  console.error('\n需要环境变量 DEEPSEEK_API_KEY：');
-  console.error('  PowerShell:  $env:DEEPSEEK_API_KEY="sk-..."; node dev/e2e-edge.mjs');
-  console.error('  bash:        DEEPSEEK_API_KEY=sk-... node dev/e2e-edge.mjs\n');
-  process.exit(1);
-}
 const FIXTURE = 'http://127.0.0.1:8099/dev/fixtures/tab-a.html';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

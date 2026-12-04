@@ -16,6 +16,14 @@ Chrome → `chrome://extensions` → 开发者模式 → 「加载已解压的�
 
 > 必须选 `dist/`：直接加载仓库根目录会把 `dev/`、`.research/` 一起打进扩展。
 
+**只有跑测试脚本才需要 `.env`**（产品本身不需要任何文件和密钥）：
+
+```powershell
+Copy-Item .env.example .env      # 然后填 DEEPSEEK_API_KEY=sk-...
+```
+
+详细的密钥放置位置、三层测试、真浏览器 E2E 与排障见 **[docs/dev-setup.md](docs/dev-setup.md)**。
+
 ---
 
 ## 架构：运行时在侧栏页，不在 Service Worker
@@ -217,27 +225,19 @@ node dev/mcp-test-server.mjs  # 独立的 MCP 测试服务器（8098）
 node dev/build.mjs          # 产出 dist/
 ```
 
-### 真浏览器端到端（推荐，能验真扩展）
+### 真浏览器端到端（能验真扩展）
 
-Edge 仍支持 `--load-extension`（Chrome 158 已经移除），所以用独立 Edge 实例跑：
+Chrome 158 已移除 `--load-extension`，改用**独立 Edge 实例**（独立 profile，不碰日常浏览器）。启动命令、密钥准备、注意事项与排障全部写在 **[docs/dev-setup.md](docs/dev-setup.md)**。
 
 ```bash
-# 1. 启动带扩展、带调试端口的独立 Edge（独立 profile，不影响你日常浏览器）
-"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" ^
-  --user-data-dir=%TEMP%\dsh-edge-ext --remote-debugging-port=9333 ^
-  --load-extension=D:\xiaozhai.dev\chrome-extension-helper\dist ^
-  --disable-extensions-except=D:\xiaozhai.dev\chrome-extension-helper\dist ^
-  about:blank
-
-# 2. 跑端到端（会自动打开侧栏页、配置 Key、驱动一轮真实对话）
-node dev/e2e-edge.mjs 9333
+node dev/e2e-edge.mjs 9333      # key 从 .env 读，前置：Edge 实例已起、preview 服务器在跑
 ```
 
-它会检查：扩展是否加载、工具调用序列、工具结果有无报错、以及**目标页面自己记录的操作日志**（这是最硬的判据）。
+它会检查：扩展是否加载、工具调用序列、工具结果有无报错、以及**目标页面自己记录的操作日志**（最硬的判据）。
 
-辅助脚本：`dev/attach.mjs`（连上任意 CDP 端口看 target 列表）、`dev/probe-cdp3.mjs`（枚举本机 chrome/edge 的调试端口）。
+辅助脚本：`dev/attach.mjs`（连任意 CDP 端口看 target）、`dev/probe-cdp3.mjs`（枚举本机 chrome/edge 调试端口）。
 
-`dev/fixtures/dom-test.html` 是页面侧的回归页：造出 shadow root + 同源 iframe + 普通元素，验证快照穿透、点击、输入、旧 id 拒绝。浏览器打开 `http://127.0.0.1:8099/dev/fixtures/dom-test.html` 即可（17 项断言）。
+`dev/fixtures/dom-test.html` 是页面侧的回归页：造出 shadow root + 同源 iframe + 普通元素，验证快照穿透、点击、输入、id 稳定性、序列化执行。浏览器打开 `http://127.0.0.1:8099/dev/fixtures/dom-test.html` 即可（20 项断言）。
 
 ## 踩过的坑（都留了测试）
 

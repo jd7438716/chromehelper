@@ -17,6 +17,7 @@ node_modules/
 *.secret
 secrets*.json
 dev/local.*
+!dev/local.env.example.ps1
 .dsh/
 
 # 系统文件
