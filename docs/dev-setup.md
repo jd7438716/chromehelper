@@ -40,7 +40,7 @@ Copy-Item .env.example .env
 | UI + 运行时 | `http://127.0.0.1:8099/dev/preview.html?key=…` | preview 服务器 | 侧栏 UI、agent 循环（chrome.* 被 stub） |
 | **真浏览器 E2E（跨域 frame）** | `node dev/e2e-frames.mjs 9333` | Edge 实例 + preview 服务器 | 跨域 / 二级跨域 iframe 的读、点、输入，id→frame 路由，审批门禁（26 项，不花钱） |
 | **真浏览器 E2E（跨窗口）** | `node dev/e2e-windows.mjs 9333` | Edge 实例 + preview 服务器 | 多窗口列表、跨窗口切目标、后台接管不抢焦点、指定窗口开页（16 项，不花钱） |
-| **真浏览器 E2E（模型）** | `node dev/e2e-edge.mjs 9333` | Edge 实例 + `.env` + preview 服务器 | 扩展真实装载、真实模型对话、真实页面操作（12 项） |
+| **真浏览器 E2E（模型）** | `node dev/e2e-edge.mjs 9333` | Edge 实例 + `.env` + preview 服务器 | 扩展真实装载、真实模型对话、真实页面操作、无未捕获异常（13 项） |
 
 preview 服务器：`node dev/serve.mjs`（监听 8099）。
 

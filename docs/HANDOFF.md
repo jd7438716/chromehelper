@@ -218,8 +218,8 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - **会话导出/搜索**：现在会话只在 `chrome.storage.local`，无法分享或检索
 - **成本可见性**：有单轮 token 计数，没有累计/预估
 - **上架准备**：隐私政策、`<all_urls>` 权限说明、审核材料
-- **E2E 不抓控制台异常**：`dev/e2e-edge.mjs` / `e2e-frames.mjs` / `e2e-windows.mjs` 都只断言工具调用和页面日志，
-  侧栏页抛的 `Runtime.exceptionThrown` 没人管（旧 `dev/e2e.mjs` 有这段逻辑，可移植）
+- **控制台异常只覆盖了模型 E2E**：`e2e-edge.mjs` 现在会断言侧栏页没有未捕获异常 /
+  未处理 rejection，`e2e-frames.mjs` 与 `e2e-windows.mjs` 还没加同样的钩子
 
 ### 已知无解
 
@@ -272,7 +272,7 @@ powershell -File dev/start-edge.ps1 -Fresh
 # c. 跑三套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
 node dev/e2e-frames.mjs 9333     # 跨域 iframe，26 项，不调模型（免费）
 node dev/e2e-windows.mjs 9333    # 跨窗口，16 项，不调模型（免费）
-node dev/e2e-edge.mjs 9333       # 模型端到端，12 项，key 从 .env 读
+node dev/e2e-edge.mjs 9333       # 模型端到端，13 项，key 从 .env 读
 
 # d. 收尾
 taskkill /PID <pid> /T /F
@@ -299,7 +299,7 @@ taskkill /PID <pid> /T /F
 commit      以 git log -1 为准（本轮动了 lib/ 与 docs/）
 version     0.6.0
 dist/       16 个文件，约 137 KB（zip 后约 47 KB）
-测试        19 + 24 + 26 = 69 单测；22 页面断言；26 跨域 frame；16 跨窗口；12 模型 E2E
+测试        19 + 24 + 26 = 69 单测；22 页面断言；26 跨域 frame；16 跨窗口；13 模型 E2E
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。

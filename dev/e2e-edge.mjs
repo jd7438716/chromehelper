@@ -91,6 +91,15 @@ await sleep(2000);
 const ready = await pp.evalAsync('return !!window.__APP__;');
 ok('侧栏运行时已就绪', ready === true);
 
+// 从这里开始记录侧栏页的未捕获异常：agent 循环里 throw 了但被 try/catch 吞掉的情况，
+// 工具结果看起来"成功"，只有控制台能看见
+await pp.evalAsync(`
+  window.__e2eErrors = [];
+  window.addEventListener('error', (e) => window.__e2eErrors.push('error: ' + (e && e.message)));
+  window.addEventListener('unhandledrejection', (e) => window.__e2eErrors.push('rejection: ' + String((e && e.reason && e.reason.message) || (e && e.reason))));
+  return true;
+`);
+
 // 关键：让 fixture 成为「浏览器活动标签」，模拟真实场景里用户在页面上、helper 在侧栏
 const tabInfo = await pp.evalAsync(`
   const [t] = await chrome.tabs.query({ url: ${JSON.stringify(FIXTURE)} });
@@ -139,6 +148,11 @@ const after = await fp.evalAsync('const l=document.getElementById("log"); return
 console.log('  --- 页面日志 ---\n' + after.split('\n').map((l) => '    ' + l).join('\n'));
 ok('页面记录了输入', /输入框被写入「hello」/.test(after), '');
 ok('页面记录了点击', /按钮被点击/.test(after), '');
+
+// ── 7. 侧栏页有没有未捕获异常（工具结果看不出来的那类失败）──
+console.log('\n[7] 侧栏页未捕获异常');
+const panelErrors = await pp.evalAsync('return (window.__e2eErrors || []).slice(0, 5);');
+ok('运行期间没有未捕获异常 / 未处理的 rejection', Array.isArray(panelErrors) && panelErrors.length === 0, (panelErrors || []).join(' | ').slice(0, 140));
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);
