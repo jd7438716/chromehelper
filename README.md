@@ -131,6 +131,20 @@ requires: [browser_snapshot, web_search]
 
 ---
 
+### 密钥放哪、怎么防泄漏
+
+- **产品代码里没有任何密钥。** API Key 只存在 `chrome.storage.local`，由用户在扩展设置里自己填，只发往 `api.deepseek.com`。
+- 测试脚本一律从环境变量读：`$env:DEEPSEEK_API_KEY="sk-..."; node dev/e2e-edge.mjs`。
+- `.gitignore` 挡掉 `.env*`、`*.key`、`*.pem`、`*.p12`、`secrets*.json`、`.research/`、`dist/`。
+- **pre-commit 扫描**（仓库自带，防止源码里写死一行 key）：
+
+  ```bash
+  git config core.hooksPath dev/git-hooks   # 一次性启用
+  ```
+
+  之后如果暂存内容里出现 `sk-` 开头的长串，提交会被直接拒绝并指出文件与行号。
+  `.gitignore` 只能挡住「整个文件」，挡不住「源码里硬编码」——这一层补的就是这个缺口。
+
 ## 上下文压缩
 
 长对话不会撑爆。估算 token 超过预算（24k）时，把**较老的完整轮次**交给模型压成一段工作记录，摘要注入 system prompt，`messages` 只保留最近几轮。

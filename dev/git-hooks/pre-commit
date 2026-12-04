@@ -1,0 +1,30 @@
+#!/bin/sh
+# 提交前扫描暂存内容，阻止把明文 API Key 写死进源码。
+# 启用方式（一次性）：git config core.hooksPath dev/git-hooks
+# 说明：.gitignore 只能阻止「某个文件」入库，挡不住源码里硬编码一行 key，所以需要这一层。
+
+paths=$(git diff --cached --name-only --diff-filter=ACM)
+[ -z "$paths" ] && exit 0
+
+# 只扫文本类文件，跳过图片等二进制
+texts=$(printf '%s\n' "$paths" | grep -Ev '\.(png|jpg|jpeg|gif|webp|ico|woff2?|ttf|zip|crx|pdf)$' || true)
+[ -z "$texts" ] && exit 0
+
+bad=$(printf '%s\n' "$texts" | while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  grep -nEI 'sk-[A-Za-z0-9]{20,}' "$f" 2>/dev/null \
+    | grep -vE 'process\.env|sk-\.\.\.|sk-…|示例|example|placeholder|YOUR_KEY|xxxx' \
+    | sed "s|^|$f:|"
+done)
+
+if [ -n "$bad" ]; then
+  echo ""
+  echo "✗ 检出疑似明文密钥，已阻止提交："
+  echo "$bad" | head -20
+  echo ""
+  echo "处理方式：改成从环境变量读取（process.env.DEEPSEEK_API_KEY），"
+  echo "或者把该文件加进 .gitignore。真实 key 不要进仓库。"
+  echo ""
+  exit 1
+fi
+exit 0
