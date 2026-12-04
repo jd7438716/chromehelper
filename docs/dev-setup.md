@@ -35,7 +35,7 @@ Copy-Item .env.example .env
 
 | 层 | 命令 / 入口 | 依赖 | 覆盖范围 |
 |---|---|---|---|
-| 纯逻辑单测 | `node dev/test-compact.mjs`<br>`node dev/test-skills.mjs`<br>`node dev/test-mcp.mjs`<br>`node dev/test-sessions.mjs` | 无 | 压缩切点、Skill 解析、MCP 客户端、会话导出/搜索/用量 |
+| 纯逻辑单测 | `node dev/test-compact.mjs`<br>`node dev/test-skills.mjs`<br>`node dev/test-sessions.mjs` | 无 | 压缩切点、Skill 解析、会话导出/搜索/用量 |
 | 页面能力 | 浏览器打开 `http://127.0.0.1:8099/dev/fixtures/dom-test.html` | preview 服务器 | DOM 穿透、id 稳定性、序列化执行、逐帧扫描（22 项） |
 | UI + 运行时 | `http://127.0.0.1:8099/dev/preview.html?key=…` | preview 服务器 | 侧栏 UI、agent 循环（chrome.* 被 stub） |
 | **真浏览器 E2E（跨域 frame）** | `node dev/e2e-frames.mjs 9333` | Edge 实例 + preview 服务器 | 跨域 / 二级跨域 iframe 的读、点、输入，id→frame 路由，审批门禁（26 项，不花钱） |

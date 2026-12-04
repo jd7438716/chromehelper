@@ -36,7 +36,6 @@
     sessions: [],
     currentId: null,
     skills: { custom: [], disabled: [] },
-    mcp: { servers: [] },
     rules: {},
   };
   let builtinSkills = [];
@@ -60,7 +59,7 @@
 
   // ───────────── 持久化 ─────────────
   async function loadState() {
-    const got = await chrome.storage.local.get(['settings', 'sessions', 'currentId', 'skills', 'mcp', 'siteRules']);
+    const got = await chrome.storage.local.get(['settings', 'sessions', 'currentId', 'skills', 'siteRules']);
     S.settings = { ...S.settings, ...(got.settings || {}) };
     S.sessions = Array.isArray(got.sessions) ? got.sessions : [];
     S.currentId = got.currentId || null;
@@ -68,7 +67,6 @@
       S.skills.custom = Array.isArray(got.skills.custom) ? got.skills.custom : [];
       S.skills.disabled = Array.isArray(got.skills.disabled) ? got.skills.disabled : [];
     }
-    if (got.mcp && Array.isArray(got.mcp.servers)) S.mcp.servers = got.mcp.servers;
     if (got.siteRules && typeof got.siteRules === 'object') S.rules = got.siteRules;
     if (!S.sessions.length) createSession();
     if (!S.currentId || !S.sessions.find((s) => s.id === S.currentId)) S.currentId = S.sessions[0].id;
@@ -102,12 +100,6 @@
   }
   const activeSkills = () => SKILLS.merge(builtinSkills, S.skills.custom, S.skills.disabled);
 
-  // ───────────── MCP ─────────────
-  const mcpClient = MCP.createClient({
-    getServers: () => S.mcp.servers,
-    onLog: (e) => { if (e && e.text) appendNotice(e.text, e.level); },
-  });
-
   // ───────────── 浏览器工具宿主 ─────────────
   const host = CHROME_HOST.makeHost({
     getSiteRule: (h) => S.rules[h] || 'ask',
@@ -116,7 +108,7 @@
     onLog: (e) => { if (e && e.text) appendNotice(e.text, e.level); },
   });
 
-  function buildTools(mcpTools) {
+  function buildTools() {
     const key = S.settings.apiKey;
     return [
       ...host.tools,
@@ -153,7 +145,6 @@
           return `标题: ${data.title || '(无)'}\n\n${String(data.content || '').slice(0, 8000)}`;
         },
       },
-      ...(mcpTools || []),
     ];
   }
 
@@ -413,13 +404,6 @@
   }
 
   async function runAgent(session, controller) {
-    let mcpTools = [];
-    try {
-      await mcpClient.refresh();
-      mcpTools = mcpClient.tools();
-    } catch (_) {}
-    if (mcpTools.length) setStatus('运行中…（已接入 ' + mcpTools.length + ' 个 MCP 工具）');
-
     await maybeCompact(session, controller);
 
     const res = await AGENT.runTurn({
@@ -427,7 +411,7 @@
       model: S.settings.model,
       system: systemForAgent(session),
       history: session.messages,
-      tools: buildTools(mcpTools),
+      tools: buildTools(),
       callModel: (req, onEvent) => DS.collect({ ...req, maxTokens: S.settings.maxTokens }, onEvent),
       onEvent: handleEvent,
       authorize: (tu) => host.authorize(tu),
@@ -711,10 +695,6 @@
     lines.push('· 站点规则：' + (Object.keys(S.rules).length || 0) + ' 条');
     lines.push('· Skill：' + activeSkills().length + ' 个启用（内置 ' + builtinSkills.length + '，自定义 ' + S.skills.custom.length + '）');
     try {
-      const st = mcpClient.status();
-      lines.push('· MCP：' + (st.length ? st.map((s) => `${s.name}=${s.ok ? s.toolCount + '工具' : '失败'}`).join('，') : '未配置'));
-    } catch (_) { lines.push('· MCP：查询失败'); }
-    try {
       const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (!tab) lines.push('· 当前标签页：无');
       else {
@@ -827,69 +807,6 @@
     appendNotice('已导出 ' + all.length + ' 个 skill');
   };
 
-  // ───────────── MCP 界面 ─────────────
-  function renderMcp(list) {
-    const box = $('#mcpList');
-    box.innerHTML = '';
-    const statusMap = new Map((list || mcpClient.status()).map((s) => [s.id, s]));
-    if (!S.mcp.servers.length) {
-      box.appendChild(el('div', 'skill-empty', '还没有连接器。'));
-      return;
-    }
-    for (const s of S.mcp.servers) {
-      const st = statusMap.get(s.id);
-      const row = el('div', 'skill-row');
-      const info = el('div', 'info');
-      const nameLine = el('div', 'sname');
-      nameLine.appendChild(document.createTextNode(s.name || s.url));
-      nameLine.appendChild(el('span', 'tag', st ? (st.ok ? st.toolCount + ' 工具' : '连接失败') : '未连接'));
-      info.appendChild(nameLine);
-      info.appendChild(el('div', 'sdesc', s.url + (st && st.error ? ' — ' + st.error : '')));
-      row.appendChild(info);
-      const acts = el('div', 'acts');
-      const del = el('button', 'skill-del', '删除');
-      del.onclick = async () => {
-        S.mcp.servers = S.mcp.servers.filter((x) => x.id !== s.id);
-        await save({ mcp: S.mcp });
-        await mcpClient.refresh({ force: true });
-        renderMcp();
-      };
-      acts.appendChild(del);
-      row.appendChild(acts);
-      box.appendChild(row);
-    }
-  }
-  $('#btnMcp').onclick = async () => {
-    renderMcp();
-    $('#mcp').showModal();
-    await mcpClient.refresh();
-    renderMcp();
-  };
-  $('#btnMcpClose').onclick = () => $('#mcp').close();
-  $('#btnMcpRefresh').onclick = async () => { await mcpClient.refresh({ force: true }); renderMcp(); };
-  $('#btnMcpAdd').onclick = async () => {
-    const name = $('#mcpName').value.trim() || 'mcp';
-    const url = $('#mcpUrl').value.trim();
-    if (!url) { appendNotice('请填 MCP 服务器 URL', 'warn'); return; }
-    let headers = {};
-    const rawH = $('#mcpHeaders').value.trim();
-    if (rawH) {
-      try { headers = JSON.parse(rawH); } catch (_) { appendNotice('请求头不是合法 JSON', 'error'); return; }
-    }
-    const id = 'm' + Date.now().toString(36);
-    const server = { id, name, url, headers, enabled: true };
-    const probe = await mcpClient.probe(server);
-    if (!probe.ok) { appendNotice('连接失败：' + probe.error, 'error'); return; }
-    S.mcp.servers.push(server);
-    await save({ mcp: S.mcp });
-    $('#mcpName').value = '';
-    $('#mcpUrl').value = '';
-    $('#mcpHeaders').value = '';
-    appendNotice(`已添加「${name}」，发现 ${probe.toolCount} 个工具` + (probe.sample.length ? '：' + probe.sample.join('、') : ''));
-    await mcpClient.refresh({ force: true });
-    renderMcp();
-  };
-
   // ───────────── 启动 ─────────────
   (async function init() {
     try {
@@ -904,10 +821,8 @@
     renderTranscript(currentSession().messages);
     renderUsage();
     if (!S.settings.apiKey) setTimeout(openSettings, 400);
-    // 后台预热 MCP（失败只记录，不打扰）
-    if (S.mcp.servers.length) mcpClient.refresh().catch(() => {});
   })();
 
   // 供 dev 预览使用
-  window.__APP__ = { S, runTurn, host, mcpClient, sessionTools: SESSION_TOOLS, renderUsage, renderSessions, exportSessions };
+  window.__APP__ = { S, runTurn, host, sessionTools: SESSION_TOOLS, renderUsage, renderSessions, exportSessions };
 })();

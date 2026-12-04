@@ -3,7 +3,7 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-04（0.7.0：跨域 iframe + 跨窗口 + MCP 增量 + 会话导出/搜索/用量），扩展版本 `0.7.0`。
+> 最后更新：2026-12-04（0.8.0：移除 MCP；跨域 iframe / 跨窗口 / 会话导出与用量已落地），扩展版本 `0.8.0`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
@@ -11,7 +11,7 @@
 ## 0. 一句话
 
 一个 **Chrome MV3 侧边栏 AI 助手**：接 DeepSeek，能读当前页面、点按钮、填表单、切标签页、联网搜索；
-加能力通过 **Skill（零代码）** 和 **MCP（填 URL）** 两条路径，不用改核心代码。
+加能力通过 **Skill（零代码）** 这一条路径，不用改核心代码。
 
 ---
 
@@ -28,10 +28,10 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（三层，全部应绿）
+# 4. 验证没坏（纯逻辑四套，全部应绿）
 node dev/test-compact.mjs    # 19
 node dev/test-skills.mjs     # 24
-node dev/test-mcp.mjs        # 26
+node dev/test-sessions.mjs   # 31
 ```
 
 真浏览器端到端见第 6 节（需要额外起 Edge 实例）。
@@ -49,7 +49,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   ├─ lib/deepseek.js      DeepSeek 客户端（Anthropic 端点流式 + REST 搜索/抓取）
   ├─ lib/skills.js        Skill 解析 / 合并 / 索引提示词
   ├─ lib/compact.js       上下文压缩（切点规划 + 摘要请求构造）
-  ├─ lib/mcp.js           MCP 客户端（Streamable HTTP）
+  ├─ lib/session-tools.js 会话导出 / 搜索 / 用量统计（纯函数，可单测）
   ├─ lib/markdown.js      安全 Markdown（先转义再解析）
   └─ background.js        只剩「点图标开侧栏」，11 行
 ```
@@ -65,14 +65,15 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 | agent 循环 / 工具装配 | `sidepanel.js` → `buildTools()` L119、`runAgent()` L415 |
 | 上下文压缩 | `sidepanel.js` → `maybeCompact()` L388 + `lib/compact.js` |
 | 审批卡片 UI | `sidepanel.js` → `askApproval()` L282 |
-| MCP | `lib/mcp.js` + `sidepanel.js` 的「MCP 界面」段 |
 | 跨域 frame 路由 | `lib/host-chrome.js` → `frameMap` / `frameOfElement()` / `rememberFrames()`（见 4.6） |
+| 会话导出 / 搜索 / 用量 | `lib/session-tools.js`（纯逻辑）+ `sidepanel.js` 的「会话列表」段 |
 
 **`dev/` 里哪些是活的**（第一次进来别乱挑脚本）：
 
 | 脚本 | 状态 |
 |---|---|
-| `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `e2e-windows.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 || `start-edge.ps1` | 起独立 Edge 给 E2E 用（只开调试端口，扩展由脚本装载） |
+| `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `e2e-windows.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
+| `start-edge.ps1` | 起独立 Edge 给 E2E 用（只开调试端口，扩展由脚本装载） |
 | `ext-id.mjs` | 取扩展 id + 确认扩展页真能用（SW 休眠 / 被浏览器阻止都靠它兜底） |
 | `preview.html` + `preview-host.js` | 把侧栏当普通网页跑（stub 掉 `chrome.*`，页面读写是假的），不装扩展就能调 UI |
 | `e2e.mjs` | **已废**：Chrome 时代的旧 E2E，新版 Chrome 上跑不起来（见 6.3）；但它会断言「控制台无异常」，这点值得移植 |
@@ -83,12 +84,9 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 ## 3. 已实现且已验证的能力
 
 - **Agent 模式**：9 个浏览器工具（snapshot/click/type/scroll/list_tabs/switch_tab/open_tab/close_tab/navigate）
-  + `web_search` / `read_url` / `load_skill` + MCP 动态工具
+  + `web_search` / `read_url` / `load_skill`
 - **Chat 模式**：服务端联网搜索（`deepseek_web_search`，**免服务费**）
 - **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 2 个
-- **MCP**：Streamable HTTP，支持 JSON 与 SSE 响应、`Mcp-Session-Id`、会话过期自动重握手；
-  工具列表按 30s TTL 复用（不再每轮 `tools/list`），服务器 `notifications/tools/list_changed`
-  通过 GET 通知流实时失效（0.6.0）
 - **上下文压缩**：超 24k token 把旧轮次压成摘要注入 system
 - **会话**：导出 Markdown（单个/全部）、关键词搜索（标题+正文）、累计 token 与可选费用估算（0.7.0）
 - **安全**：三档权限（严格/标准/自动）+ 站点规则 + 四级动作分级（read/submit/payment/forbidden）+ 审批决策写进工具结果
@@ -196,23 +194,6 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - 踩坑：`chrome.windows.create({focused:true})` 在自动化环境里不一定真的聚焦，
   断言前要显式 `chrome.windows.update({focused:true})` 建立基线，否则"没抢焦点"这类断言会假失败
 
-### ✅ 已完成（0.6.0）· MCP 工具列表增量
-
-- 工具列表按 **30s TTL 复用**：`refresh()` 命中缓存时直接返回上次的列表（entry 带 `cached: true`），
-  不再每轮 `tools/list`；显式操作（刷新按钮 / 增删服务器）用 `refresh({ force: true })` 绕过
-- 握手时记录服务器的 `capabilities.tools.listChanged`，为真才开 **GET 通知流**（`text/event-stream`）；
-  收到 `notifications/tools/list_changed` 就把该服务器标记为脏，下一次 `refresh()` 才重拉
-- 服务器不支持 GET / 流断了：静默退化为 TTL 失效，不打扰用户
-- 验证：`dev/test-mcp.mjs` 26 项（新增「TTL 内不重复 tools/list」「通知后拿到新工具」「force 绕过缓存」）。
-  测试服务器加了 GET 通知流、`POST /__control/add-tool`（动态加工具并广播）、`GET /__stats`（tools/list 计数）
-
-### P0 · MCP OAuth
-
-只支持静态 Header 鉴权，GitHub / Slack 这类 OAuth 服务器接不了。要做需要：
-- 回调页（扩展页里开一个 redirect 窗口）+ `chrome.identity.launchWebAuthFlow`
-- token 存 `chrome.storage.local`，过期前刷新；`Authorization: Bearer` 只对**该服务器**生效
-- 注意：token 是密钥，绝不能进日志/工具结果（参照 4.4）
-
 ### ✅ 已完成（0.7.0）· 会话导出 / 搜索 + 成本可见性
 
 - 纯逻辑抽到 `lib/session-tools.js`（`toMarkdown / search / addUsage / sumUsage / estimateCost /
@@ -256,7 +237,6 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 ```bash
 node dev/test-compact.mjs   # 19 项
 node dev/test-skills.mjs    # 24 项
-node dev/test-mcp.mjs       # 26 项（自带测试服务器，会自己拉起）
 node dev/test-sessions.mjs  # 31 项：会话导出 markdown / 搜索 / 用量与费用估算
 ```
 
@@ -309,10 +289,10 @@ taskkill /PID <pid> /T /F
 ## 7. 当前状态快照
 
 ```
-commit      以 git log -1 为准（本轮动了 lib/、sidepanel.* 与 docs/）
-version     0.7.0
-dist/       17 个文件，约 151 KB（zip 后约 54 KB）
-测试        19 + 24 + 26 + 31 = 100 单测；22 页面断言；26 跨域 frame；16 跨窗口；18 模型 E2E
+commit      以 git log -1 为准（本轮移除 MCP：lib/、sidepanel.*、docs/ 都动了）
+version     0.8.0
+dist/       16 个文件（MCP 客户端已删除）
+测试        19 + 24 + 31 = 74 单测；22 页面断言；26 跨域 frame；16 跨窗口；18 模型 E2E
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。

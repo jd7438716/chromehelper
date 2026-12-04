@@ -17,7 +17,6 @@
       <button id="btnNew" class="icon-btn" title="新对话">＋</button>
       <button id="btnSessions" class="icon-btn" title="历史对话">☰</button>
       <button id="btnSkills" class="icon-btn" title="Skills">✦</button>
-      <button id="btnMcp" class="icon-btn" title="MCP 连接器">⛓</button>
       <button id="btnSettings" class="icon-btn" title="设置">⚙</button>
     </div>
   </header>
@@ -112,7 +111,7 @@
 
       <p class="note">Agent 模式下，点击/输入会先读元素元信息；提交类按钮按站点规则弹确认卡片。</p>
       <div class="settings-actions">
-        <button id="btnDiag" class="ghost" type="button" title="检查权限、页面注入与 MCP 连接">运行诊断</button>
+        <button id="btnDiag" class="ghost" type="button" title="检查权限与页面注入">运行诊断</button>
         <button value="cancel" class="ghost">取消</button>
         <button id="btnSave" value="save" class="primary">保存</button>
       </div>
@@ -152,36 +151,6 @@ requires: [browser_snapshot]
     </div>
   </dialog>
 
-  <!-- MCP -->
-  <dialog id="mcp" class="settings skills-dlg">
-    <div class="settings-body">
-      <h2>MCP 连接器</h2>
-      <p class="note">用 Streamable HTTP 接入外部工具服务器（数据库、日程、内部系统…）。MV3 不能起子进程，所以 stdio 服务器需要先用 mcp-proxy 之类转成 HTTP。</p>
-      <div id="mcpList" class="skill-list"></div>
-      <details class="skill-import" open>
-        <summary>＋ 添加服务器</summary>
-        <label class="field" style="margin-top:6px">
-          <span>名称</span>
-          <input type="text" id="mcpName" placeholder="比如 本地测试" spellcheck="false" />
-        </label>
-        <label class="field">
-          <span>URL</span>
-          <input type="text" id="mcpUrl" placeholder="http://127.0.0.1:8098/mcp" spellcheck="false" />
-        </label>
-        <label class="field">
-          <span>请求头（可选，JSON）</span>
-          <input type="text" id="mcpHeaders" placeholder='{"Authorization":"Bearer xxx"}' spellcheck="false" />
-        </label>
-        <div class="settings-actions">
-          <button id="btnMcpAdd" class="primary" type="button">添加并测试</button>
-        </div>
-      </details>
-      <div class="settings-actions">
-        <button id="btnMcpRefresh" class="ghost" type="button">重新连接</button>
-        <button id="btnMcpClose" class="ghost" type="button">关闭</button>
-      </div>
-    </div>
-  </dialog>
 
   <script src="lib/markdown.js"></script>
   <script src="lib/skills.js"></script>
@@ -189,7 +158,6 @@ requires: [browser_snapshot]
   <script src="lib/compact.js"></script>
   <script src="lib/page-fns.js"></script>
   <script src="lib/host-chrome.js"></script>
-  <script src="lib/mcp.js"></script>
   <script src="lib/deepseek.js"></script>
   <script src="lib/agent.js"></script>
   <script src="sidepanel.js"></script>

@@ -1,5 +1,5 @@
 /* dev/preview-host.js — 在普通网页里 stub 掉 chrome.* API
- * 产品代码（agent / 工具 / Skill / MCP / UI）真实运行，只有「页面读写」和「标签页管理」是假的。
+ * 产品代码（agent / 工具 / Skill / UI）真实运行，只有「页面读写」和「标签页管理」是假的。
  * 这里模拟 3 个标签页，用来验证跨标签功能。
  */
 (function () {
