@@ -103,6 +103,73 @@ def _pinwheel(size):
 VARIANTS = {"bubble": _bubble, "pinwheel": _pinwheel}
 
 
+# ── 双色版（模仿 Bitwarden 那种：实底圆角方块 + 白色图形）──
+BLUE = (77, 107, 254)     # #4d6bfe，与 UI accent 一致
+WHITE2 = (255, 255, 255)
+
+
+def _flatbubble(size):
+    s = size
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+
+    # 实底圆角方块（整块蓝）
+    d.rounded_rectangle((0, 0, s - 1, s - 1), radius=round(s * 0.23), fill=BLUE)
+
+    # 白色气泡
+    x0, y0 = round(s * 0.17), round(s * 0.21)
+    x1, y1 = round(s * 0.83), round(s * 0.62)
+    d.rounded_rectangle((x0, y0, x1, y1), radius=round(s * 0.13), fill=WHITE2)
+
+    # 尾巴（白，和气泡连成一体）
+    d.polygon(
+        [
+            (round(s * 0.30), y1 - round(s * 0.02)),
+            (round(s * 0.50), y1 - round(s * 0.02)),
+            (round(s * 0.24), round(s * 0.84)),
+        ],
+        fill=WHITE2,
+    )
+
+    # 气泡里两条"文字行"，用底色蓝挖出来 —— 仍然只有两个颜色
+    if s >= 48:
+        bh = round(s * 0.075)
+        d.rounded_rectangle((round(s * 0.25), round(s * 0.32), round(s * 0.75), round(s * 0.32) + bh), radius=bh // 2, fill=BLUE)
+        d.rounded_rectangle((round(s * 0.25), round(s * 0.47), round(s * 0.56), round(s * 0.47) + bh), radius=bh // 2, fill=BLUE)
+    else:
+        bh = max(2, round(s * 0.10))
+        d.rounded_rectangle((round(s * 0.26), round(s * 0.36), round(s * 0.74), round(s * 0.36) + bh), radius=bh // 2, fill=BLUE)
+
+    return img
+
+
+def _flatpin(size):
+    s = size
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+
+    d.rounded_rectangle((0, 0, s - 1, s - 1), radius=round(s * 0.23), fill=BLUE)
+
+    cx, cy = round(s * 0.5), round(s * 0.40)
+    r = round(s * 0.27)
+    for k in range(4):
+        d.pieslice((cx - r, cy - r, cx + r, cy + r), start=90 * k + 14, end=90 * k + 76, fill=WHITE2)
+
+    # 中心点是底色蓝（不引入第三个颜色）
+    d.ellipse((cx - round(s * 0.05), cy - round(s * 0.05), cx + round(s * 0.05), cy + round(s * 0.05)), fill=BLUE)
+
+    # 把手：白棍 + 白圆头
+    x2, y2 = round(s * 0.75), round(s * 0.85)
+    d.line((cx, cy, x2, y2), fill=WHITE2, width=max(3, round(s * 0.055)))
+    knob = round(s * 0.055)
+    d.ellipse((x2 - knob, y2 - knob, x2 + knob, y2 + knob), fill=WHITE2)
+
+    return img
+
+
+VARIANTS.update({"flatbubble": _flatbubble, "flatpin": _flatpin})
+
+
 def render(variant, out_dir, sizes):
     os.makedirs(out_dir, exist_ok=True)
     made = []
@@ -117,7 +184,7 @@ def render(variant, out_dir, sizes):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--variant", choices=sorted(VARIANTS), default="bubble")
+    ap.add_argument("--variant", choices=sorted(VARIANTS), default="flatbubble")
     ap.add_argument("--out", default=os.path.join(ROOT, "icons"))
     ap.add_argument("--preview", default="", help="额外输出一张放大预览拼图")
     ap.add_argument("--sizes", default="16,32,48,128")
