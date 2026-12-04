@@ -169,6 +169,7 @@
         if (typeof m.content === 'string') {
           const wrap = el('div', 'msg user');
           wrap.appendChild(el('div', 'bubble', m.content));
+          attachActions(wrap, m);
           chatEl.appendChild(wrap);
         }
         continue;
@@ -187,7 +188,10 @@
           wrap.appendChild(toolCard(b.name, b.input, res ? String(res.content || '') : null, res ? !res.is_error : null));
         }
       }
-      if (wrap.childNodes.length) chatEl.appendChild(wrap);
+      if (wrap.childNodes.length) {
+        attachActions(wrap, m);
+        chatEl.appendChild(wrap);
+      }
     }
     scrollDown();
   }
@@ -262,11 +266,110 @@
     if (live && live.lastText) live.lastText.classList.remove('caret');
     live = null;
   }
-  function appendNotice(text, level) {
+  function appendNotice(text, level, actions) {
     const l = ensureLive();
     l.lastText = null;
-    l.root.appendChild(el('div', 'notice' + (level ? ' ' + level : ''), text));
+    const n = el('div', 'notice' + (level ? ' ' + level : ''), text);
+    if (Array.isArray(actions) && actions.length) {
+      const row = el('div', 'notice-actions');
+      for (const a of actions) {
+        const b = el('button', 'msg-action', a.label);
+        b.type = 'button';
+        b.onclick = () => a.onClick();
+        row.appendChild(b);
+      }
+      n.appendChild(row);
+    }
+    l.root.appendChild(n);
     scrollDown();
+  }
+
+  /** 复制到剪贴板：优先 async API，失败退回 execCommand（扩展页没有焦点时前者会拒绝） */
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const okd = document.execCommand('copy');
+      ta.remove();
+      return okd;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** 一条消息里能被"复制"和"编辑"的纯文本 */
+  function transcriptText(m) {
+    const blocks = typeof (m && m.content) === 'string' ? [{ type: 'text', text: m.content }] : (m && m.content) || [];
+    return blocks.filter((b) => b && b.type === 'text' && b.text).map((b) => String(b.text)).join('\n\n');
+  }
+
+  /** 消息下方的小操作条（悬停才显示） */
+  function attachActions(wrap, m) {
+    const row = el('div', 'msg-actions');
+    const text = transcriptText(m);
+    if (text) {
+      const c = el('button', 'msg-action', '复制');
+      c.type = 'button';
+      c.onclick = async () => {
+        const okd = await copyText(text);
+        appendNotice(okd ? '已复制到剪贴板' : '复制失败：浏览器拒绝了剪贴板访问', okd ? '' : 'warn');
+      };
+      row.appendChild(c);
+    }
+    if (m.role === 'user' && typeof m.content === 'string') {
+      const e = el('button', 'msg-action', '编辑重发');
+      e.type = 'button';
+      e.onclick = () => editUserMessage(m);
+      row.appendChild(e);
+    }
+    if (row.childNodes.length) wrap.appendChild(row);
+  }
+
+  /** 编辑某条用户消息：把它之后的内容删掉，文本放回输入框（要不要发由用户决定） */
+  function editUserMessage(m) {
+    const s = currentSession();
+    const idx = s.messages.indexOf(m);
+    if (idx < 0) return;
+    const after = s.messages.length - idx - 1;
+    const doEdit = () => {
+      const text = typeof m.content === 'string' ? m.content : transcriptText(m);
+      s.messages.splice(idx);
+      inputEl.value = text;
+      autoGrow();
+      renderTranscript(s.messages);
+      renderUsage();
+      save({ sessions: S.sessions });
+      inputEl.focus();
+    };
+    if (after <= 0) { doEdit(); return; }
+    // 不用 window.confirm：那是阻塞对话框，和侧栏里的审批卡风格也不一致
+    appendNotice(`编辑这条会删除它之后的 ${after} 条内容。`, 'warn', [
+      { label: '确认删除并编辑', onClick: doEdit },
+      { label: '取消', onClick: () => appendNotice('已取消编辑') },
+    ]);
+  }
+
+  /** 出错后重发上一条提问（先把它从历史里摘掉，避免出现两条一样的用户消息） */
+  function retryLast() {
+    if (running) return;
+    const s = currentSession();
+    const last = s.messages[s.messages.length - 1];
+    if (!last || last.role !== 'user' || typeof last.content !== 'string') {
+      appendNotice('没有可重试的消息（上一条不是你的提问）', 'warn');
+      return;
+    }
+    const text = last.content;
+    s.messages.pop();
+    save({ sessions: S.sessions });
+    runTurn(text);
   }
 
   // ───────────── 审批 ─────────────
@@ -463,7 +566,7 @@
       finalizeLive();
       renderTranscript(session.messages);
       if (/已停止|abort/i.test(msg)) appendNotice('已停止');
-      else appendNotice('出错：' + msg, 'error');
+      else appendNotice('出错：' + msg, 'error', [{ label: '重试', onClick: () => retryLast() }]);
       setStatus('');
       await save({ sessions: S.sessions });
     } finally {
@@ -528,6 +631,35 @@
     fillSessionList();
   }
 
+  function startRenameSession(s, titleEl) {
+    const input = el('input', 'session-rename');
+    input.value = s.title || '新对话';
+    input.maxLength = 40;
+    titleEl.replaceWith(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = async (commitIt) => {
+      if (done) return;
+      done = true;
+      if (commitIt) {
+        const v = input.value.trim().slice(0, 40);
+        if (v && v !== s.title) {
+          s.title = v;
+          await save({ sessions: S.sessions });
+        }
+      }
+      renderSessions();
+    };
+    input.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    };
+    input.onblur = () => finish(true);
+    input.onclick = (e) => e.stopPropagation();
+  }
+
   function fillSessionList() {
     const box = $('#sessionList');
     if (!box) return;
@@ -541,6 +673,8 @@
       const s = r.session;
       const item = el('div', 'session-item' + (s.id === S.currentId ? ' active' : ''));
       const title = el('span', 'title', s.title || '新对话');
+      title.title = '双击重命名';
+      title.ondblclick = (e) => { e.stopPropagation(); startRenameSession(s, title); };
       item.appendChild(title);
       if (!sessionsQuery && s.usage && (s.usage.input || s.usage.output)) {
         const u = SESSION_TOOLS.sumUsage([s]);
@@ -824,5 +958,5 @@
   })();
 
   // 供 dev 预览使用
-  window.__APP__ = { S, runTurn, host, sessionTools: SESSION_TOOLS, renderUsage, renderSessions, exportSessions };
+  window.__APP__ = { S, runTurn, host, sessionTools: SESSION_TOOLS, renderUsage, renderSessions, exportSessions, retryLast, editUserMessage, copyText };
 })();

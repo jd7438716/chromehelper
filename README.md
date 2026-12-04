@@ -53,6 +53,8 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | **跨域 iframe** | 逐帧扫描主 frame 与所有子 frame（含跨域、含嵌套两级以上）；点的时候按 id→frame 路由到元素所在的 frame |
 | **联网** | `web_search` / `read_url` 调 DeepSeek REST 搜索与抓取 |
 | **长对话** | 超预算自动把老轮次压成工作记录，会话不会撑爆 |
+| **会话** | 历史对话可搜索（标题+正文）、导出 Markdown、双击改名；底部常驻累计 token（填了单价才估算费用） |
+| **消息级操作** | 每条消息可复制；用户消息可「编辑重发」（先确认）；出错时提示条上带「重试」 |
 | **可扩展** | Skill（写一段 Markdown 就加能力，零代码） |
 | **安全阀** | 动作四级分类 + 审批卡 + 站点规则 + 三档权限，绕不过工具层 |
 
@@ -188,6 +190,8 @@ node dev/serve.mjs           # preview 服务器（8099）
 node dev/test-compact.mjs    # 上下文压缩切点与摘要请求（19 项）
 node dev/test-skills.mjs     # Skill 解析 / 合并 / 索引（24 项）
 node dev/test-sessions.mjs   # 会话导出 / 搜索 / 用量与费用估算（31 项）
+node dev/test-agent.mjs      # agent 循环：工具配对、审批、异常、步数上限（28 项）
+node dev/test-host.mjs       # 动作分级、三档×站点规则、跨 frame 路由（35 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 ```
 
@@ -202,7 +206,7 @@ node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh     # 打印 pid 与调试端口（默认 9333）
 node dev/e2e-frames.mjs 9333                   # 跨域 iframe：27 项，不调模型、免费
 node dev/e2e-windows.mjs 9333                  # 跨窗口：17 项，不调模型、免费
-node dev/e2e-edge.mjs 9333                     # 模型端到端：18 项，真实调 DeepSeek
+node dev/e2e-edge.mjs 9333                     # 模型端到端：23 项，真实调 DeepSeek
 taskkill /PID <pid> /T /F                      # 用完关掉
 ```
 
@@ -219,7 +223,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（22 项）、跨域 iframe（27 项）、跨窗口（17 项）、跨标签四个工具
-- 会话导出 / 搜索 / 用量与费用估算（31 项单测）、模型端到端 18/18、Skill 解析 24 项全通过
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 23/23、**137 项单测**全通过
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**

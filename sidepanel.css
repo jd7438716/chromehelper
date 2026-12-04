@@ -84,6 +84,11 @@ body {
 .session-item:hover { background: var(--bg-sunken); }
 .session-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .session-item .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-rename {
+  flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 2px 6px;
+  border-radius: 6px; border: 1px solid var(--accent); background: var(--bg); color: var(--fg);
+}
+.session-rename:focus { outline: none; }
 .session-item .del { color: var(--fg-faint); font-size: 12px; padding: 0 2px; }
 .session-item .del:hover { color: var(--danger); }
 .session-toolbar { display: flex; gap: 6px; align-items: center; padding: 2px 3px 6px; }
@@ -234,6 +239,17 @@ body {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .status.hidden { display: none; }
+/* 消息级小操作：悬停才出现，长对话里不添乱 */
+.msg-actions { display: flex; gap: 6px; opacity: 0; transition: opacity 0.12s ease; }
+.msg:hover .msg-actions { opacity: 1; }
+@media (hover: none) { .msg-actions { opacity: 1; } }
+.msg-action {
+  font: inherit; font-size: 10.5px; line-height: 1; padding: 3px 8px;
+  border-radius: 6px; border: 1px solid var(--line); background: var(--bg);
+  color: var(--fg-faint); cursor: pointer;
+}
+.msg-action:hover { color: var(--accent); border-color: var(--accent); }
+.notice-actions { display: flex; gap: 6px; margin-top: 6px; }
 /* 底部常驻用量：本会话 + 全部累计（token 一定显示，费用只在填了单价时出现） */
 .usage {
   font-size: 10.5px; color: var(--fg-faint); font-family: var(--mono);

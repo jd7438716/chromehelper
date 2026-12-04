@@ -83,7 +83,9 @@ console.log('\n[3] 打开侧栏页并配置');
 const { pp } = await openPanelPage({ base: BASE, extId, cdp, list, newPage });
 
 await pp.evalAsync(`
-  await chrome.storage.local.set({ settings: { apiKey: ${JSON.stringify(API_KEY)}, model: 'deepseek-flash', mode: 'agent', thinking: false, maxTokens: 4096, permission: 'auto' } });
+  // 顺手清掉历史会话：复用 profile 时上一轮的失败记录会留在 messages 里，
+  // 让「工具结果里没有报错」这类断言假失败
+  await chrome.storage.local.set({ settings: { apiKey: ${JSON.stringify(API_KEY)}, model: 'deepseek-flash', mode: 'agent', thinking: false, maxTokens: 4096, permission: 'auto' }, sessions: [], currentId: null });
   return true;
 `);
 await pp.send('Page.reload');
@@ -200,6 +202,48 @@ const costLine = await pp.evalAsync(`
   return { withPrice, without };
 `);
 ok('填了单价才显示费用估算', /约 ¥/.test(String(costLine.withPrice)) && !/¥/.test(String(costLine.without)), costLine.withPrice.slice(0, 70));
+
+// ── 9. 消息级操作与会话重命名 ──
+console.log('\n[9] 消息操作 / 重命名');
+const actions = await pp.evalAsync(`
+  const labels = (el) => el ? [...el.querySelectorAll('.msg-action')].map((b) => b.textContent) : [];
+  return { assistant: labels(document.querySelector('.msg.assistant .msg-actions')), user: labels(document.querySelector('.msg.user .msg-actions')) };
+`);
+ok('助手消息有「复制」', actions.assistant.includes('复制'), JSON.stringify(actions.assistant));
+ok('用户消息有「复制」和「编辑重发」', actions.user.includes('复制') && actions.user.includes('编辑重发'), JSON.stringify(actions.user));
+
+const editFlow = await pp.evalAsync(`
+  const app = window.__APP__;
+  const before = app.S.sessions[0].messages.length;
+  const user = [...document.querySelectorAll('.msg.user')].pop();
+  const btn = [...user.querySelectorAll('.msg-action')].find((b) => b.textContent === '编辑重发');
+  btn.click();
+  await new Promise((r) => setTimeout(r, 120));
+  const notice = [...document.querySelectorAll('.notice.warn')].pop();
+  const labels = notice ? [...notice.querySelectorAll('.msg-action')].map((b) => b.textContent) : [];
+  const cancel = notice && [...notice.querySelectorAll('.msg-action')].find((b) => b.textContent === '取消');
+  if (cancel) cancel.click();
+  await new Promise((r) => setTimeout(r, 120));
+  return { before, labels, after: app.S.sessions[0].messages.length };
+`);
+ok('编辑重发先要确认（不直接删内容）', editFlow.labels.includes('确认删除并编辑'), JSON.stringify(editFlow.labels));
+ok('取消后消息条数不变', editFlow.after === editFlow.before, `${editFlow.before} → ${editFlow.after}`);
+
+const rename = await pp.evalAsync(`
+  const app = window.__APP__;
+  document.querySelector('#btnSessions').click();
+  await new Promise((r) => setTimeout(r, 120));
+  const title = document.querySelector('.session-item .title');
+  title.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 120));
+  const input = document.querySelector('.session-rename');
+  if (!input) return { err: '没有出现重命名输入框' };
+  input.value = 'E2E 改名';
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await new Promise((r) => setTimeout(r, 180));
+  return { title: app.S.sessions[0].title, shown: [...document.querySelectorAll('.session-item .title')].map((e) => e.textContent) };
+`);
+ok('双击标题重命名并写入会话', rename.title === 'E2E 改名' && (rename.shown || []).includes('E2E 改名'), JSON.stringify(rename).slice(0, 140));
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);
