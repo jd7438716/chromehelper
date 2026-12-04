@@ -88,6 +88,14 @@ console.log('\n[3] 打开扩展页并驱动 host');
 const { pp } = await openPanelPage({ base: BASE, extId, cdp, list, newPage });
 ok('扩展页可用（不是被浏览器阻止的空壳）', true);
 
+// 侧栏页的未捕获异常：工具结果看起来正常、但页面里其实已经炸了的那种失败
+await pp.evalAsync(`
+  window.__e2eErrors = [];
+  window.addEventListener('error', (e) => window.__e2eErrors.push('error: ' + (e && e.message)));
+  window.addEventListener('unhandledrejection', (e) => window.__e2eErrors.push('rejection: ' + String((e && e.reason && e.reason.message) || (e && e.reason))));
+  return true;
+`);
+
 const tabInfo = await pp.evalAsync(`
   const [t] = await chrome.tabs.query({ url: ${JSON.stringify(FIXTURE)} });
   if (!t) return { ok: false };
@@ -220,6 +228,9 @@ const delta = await pp.evalAsync(`
   catch (e) { return 'DELTA ERROR: ' + String((e && e.message) || e); }
 `);
 ok('增量快照没有报错', !String(delta).startsWith('DELTA ERROR'), String(delta).slice(0, 60));
+
+const panelErrors = await pp.evalAsync('return (window.__e2eErrors || []).slice(0, 5);');
+ok('运行期间侧栏页无未捕获异常', Array.isArray(panelErrors) && panelErrors.length === 0, (panelErrors || []).join(' | ').slice(0, 140));
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

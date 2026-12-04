@@ -65,6 +65,14 @@ ok('找到扩展', !!extId, extId || '');
 if (!extId) process.exit(1);
 const { pp } = await openPanelPage({ base: BASE, extId, cdp, list, newPage });
 
+// 侧栏页的未捕获异常：工具结果看起来正常、但页面里其实已经炸了的那种失败
+await pp.evalAsync(`
+  window.__e2eErrors = [];
+  window.addEventListener('error', (e) => window.__e2eErrors.push('error: ' + (e && e.message)));
+  window.addEventListener('unhandledrejection', (e) => window.__e2eErrors.push('rejection: ' + String((e && e.reason && e.reason.message) || (e && e.reason))));
+  return true;
+`);
+
 // ── 2. 开两个窗口，分别放 A / B 两个夹具页 ──
 console.log('\n[2] 造两个窗口');
 const made = await pp.evalAsync(`
@@ -166,6 +174,9 @@ const cleaned = await pp.evalAsync(`
   return wins.length;
 `);
 ok('测试窗口已关闭', typeof cleaned === 'number', '剩余窗口数 ' + cleaned);
+
+const panelErrors = await pp.evalAsync('return (window.__e2eErrors || []).slice(0, 5);');
+ok('运行期间侧栏页无未捕获异常', Array.isArray(panelErrors) && panelErrors.length === 0, (panelErrors || []).join(' | ').slice(0, 140));
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

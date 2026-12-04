@@ -178,7 +178,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
    子帧元素行加 `[frame#N]` 前缀，头部给 `[frame#N] host（跨域/同源）` 索引
 4. 任一子帧首次快照返回全量时，整体退回全量（避免增量/全量混在一张快照里）
 5. 测试：`dev/fixtures/frames.html`（127.0.0.1 主页面 + `localhost` 跨域 + 二级跨域 + sandbox 框架）、
-   `dev/e2e-frames.mjs` 26 项断言（不调模型、免费），dom-test 增了 `ids` 与 `topOnly` 两条
+   `dev/e2e-frames.mjs` 27 项断言（不调模型、免费），dom-test 增了 `ids` 与 `topOnly` 两条
 
 ### ✅ 已完成（0.5.0，原 P1）· 跨窗口
 
@@ -190,7 +190,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - `browser_close_tab` 会额外说明「是该窗口最后一个标签页，窗口已一并关闭」
 - **实测结论**：脚本注入不依赖窗口焦点 —— 目标窗口在后台时，`snapshot` 与 `click` 照常生效；
   所以"跨窗口读内容"可以完全不打搅用户（`focus:false`）
-- 验证：`dev/e2e-windows.mjs` 16 项（造两个窗口、后台接管、前台聚焦、指定窗口开页、index 解析、清理）
+- 验证：`dev/e2e-windows.mjs` 17 项（造两个窗口、后台接管、前台聚焦、指定窗口开页、index 解析、清理）
 - 踩坑：`chrome.windows.create({focused:true})` 在自动化环境里不一定真的聚焦，
   断言前要显式 `chrome.windows.update({focused:true})` 建立基线，否则"没抢焦点"这类断言会假失败
 
@@ -210,9 +210,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 ### P1 · 产品化缺口（剩余）
 
-- **上架准备**：隐私政策、`<all_urls>` 权限说明、审核材料
-- **控制台异常只覆盖了模型 E2E**：`e2e-edge.mjs` 会断言侧栏页没有未捕获异常 /
-  未处理 rejection，`e2e-frames.mjs` 与 `e2e-windows.mjs` 还没加同样的钩子
+- **上架准备**：隐私政策、`<all_urls>` 权限说明、审核材料（草稿在 `docs/publish.md`，发布者信息待填）
 
 ### 已知无解
 
@@ -230,7 +228,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 三层测试直接 `import` 仓库里的源码，**完全不读 `dist/`** —— 所以测试全绿也证明不了
 浏览器里跑的是新代码。反过来，改了源码忘了重载，现象就是「一点效果都没有」。
-（运行时报错也只有侧栏页自己的控制台看得到，见第 5 节那条「控制台异常只覆盖了模型 E2E」。）
+（运行时报错也只有侧栏页自己的控制台看得到 —— 三套 E2E 现在都会断言「没有未捕获异常」，但仍不抓 console.error。）
 
 ### 6.1 纯逻辑（秒级，改完先跑这个）
 
@@ -263,8 +261,8 @@ node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh
 
 # c. 跑三套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
-node dev/e2e-frames.mjs 9333     # 跨域 iframe，26 项，不调模型（免费）
-node dev/e2e-windows.mjs 9333    # 跨窗口，16 项，不调模型（免费）
+node dev/e2e-frames.mjs 9333     # 跨域 iframe，27 项，不调模型（免费）
+node dev/e2e-windows.mjs 9333    # 跨窗口，17 项，不调模型（免费）
 node dev/e2e-edge.mjs 9333       # 模型端到端，18 项，key 从 .env 读
 
 # d. 收尾
@@ -292,7 +290,7 @@ taskkill /PID <pid> /T /F
 commit      以 git log -1 为准（本轮移除 MCP：lib/、sidepanel.*、docs/ 都动了）
 version     0.8.0
 dist/       16 个文件（MCP 客户端已删除）
-测试        19 + 24 + 31 = 74 单测；22 页面断言；26 跨域 frame；16 跨窗口；18 模型 E2E
+测试        19 + 24 + 31 = 74 单测；22 页面断言；27 跨域 frame；17 跨窗口；18 模型 E2E
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。
