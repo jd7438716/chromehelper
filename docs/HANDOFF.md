@@ -1,0 +1,258 @@
+# 交接文档（HANDOFF）
+
+> 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
+> 看完这份就能开始改，不需要原会话的上下文。
+>
+> 最后更新：commit `829fa0e`，扩展版本 `0.3.0`。
+
+---
+
+## 0. 一句话
+
+一个 **Chrome MV3 侧边栏 AI 助手**：接 DeepSeek，能读当前页面、点按钮、填表单、切标签页、联网搜索；
+加能力通过 **Skill（零代码）** 和 **MCP（填 URL）** 两条路径，不用改核心代码。
+
+---
+
+## 1. 五分钟跑起来
+
+```powershell
+# 1. 构建扩展（产物在 dist/）
+node dev/build.mjs
+
+# 2. 装进 Chrome
+#    chrome://extensions → 开发者模式 → 加载已解压的扩展程序 → 选 dist/
+#    （必须选 dist/，直接选仓库根目录会把 dev/、.research/ 打进扩展）
+
+# 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
+#    key 存在 chrome.storage.local，产品代码里没有任何密钥
+
+# 4. 验证没坏（三层，全部应绿）
+node dev/test-compact.mjs    # 19
+node dev/test-skills.mjs     # 24
+node dev/test-mcp.mjs        # 18
+```
+
+真浏览器端到端见第 6 节（需要额外起 Edge 实例）。
+
+---
+
+## 2. 架构地图
+
+```
+sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里，不用 Service Worker）
+  ├─ lib/host-chrome.js   浏览器工具 + 站点规则 + 动作分级（makeHost / authorize / classify）
+  ├─ lib/page-fns.js      注入页面执行的函数（snapshotPage / elementMeta / clickElement /
+  │                       typeIntoElement / scrollPage）—— 必须自包含，见第 4 节铁律
+  ├─ lib/agent.js         agent 循环（宿主无关，工具/审批/事件全注入）
+  ├─ lib/deepseek.js      DeepSeek 客户端（Anthropic 端点流式 + REST 搜索/抓取）
+  ├─ lib/skills.js        Skill 解析 / 合并 / 索引提示词
+  ├─ lib/compact.js       上下文压缩（切点规划 + 摘要请求构造）
+  ├─ lib/mcp.js           MCP 客户端（Streamable HTTP）
+  ├─ lib/markdown.js      安全 Markdown（先转义再解析）
+  └─ background.js        只剩「点图标开侧栏」，11 行
+```
+
+**关键位置**（改代码时按这个找）：
+
+| 想改什么 | 去哪 |
+|---|---|
+| 加/改浏览器工具 | `lib/host-chrome.js` → `makeHost()` 里的 `tools` 数组 |
+| 改风险判定 / 审批 | `lib/host-chrome.js` → `classify()` 与 `authorize()`（L303） |
+| 页面侧能力（快照/点击） | `lib/page-fns.js`（注意铁律） |
+| 系统提示词 | `sidepanel.js` → `SYSTEM_AGENT`（L20 附近） |
+| agent 循环 / 工具装配 | `sidepanel.js` → `buildTools()` L119、`runAgent()` L415 |
+| 上下文压缩 | `sidepanel.js` → `maybeCompact()` L388 + `lib/compact.js` |
+| 审批卡片 UI | `sidepanel.js` → `askApproval()` L282 |
+| MCP | `lib/mcp.js` + `sidepanel.js` 的「MCP 界面」段 |
+
+---
+
+## 3. 已实现且已验证的能力
+
+- **Agent 模式**：9 个浏览器工具（snapshot/click/type/scroll/list_tabs/switch_tab/open_tab/close_tab/navigate）
+  + `web_search` / `read_url` / `load_skill` + MCP 动态工具
+- **Chat 模式**：服务端联网搜索（`deepseek_web_search`，**免服务费**）
+- **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 2 个
+- **MCP**：Streamable HTTP，支持 JSON 与 SSE 响应、`Mcp-Session-Id`、会话过期自动重握手
+- **上下文压缩**：超 24k token 把旧轮次压成摘要注入 system
+- **安全**：三档权限（严格/标准/自动）+ 站点规则 + 四级动作分级（read/submit/payment/forbidden）+ 审批决策写进工具结果
+- **跨标签**：目标标签页是**显式状态**，`switch_tab({focus:false})` 后台接管不抢前台
+- **DOM**：open shadow root + 同源 iframe 穿透；元素 id 按身份复用
+
+---
+
+## 4. 不可违背的约束（都是踩过坑换来的）
+
+### 4.1 注入页面的函数必须**完全自包含**
+
+`chrome.scripting.executeScript({func})` **只序列化函数自身源码**，注入到页面隔离世界后拿不到任何外层变量。
+
+```js
+// ✗ 错：resolveEl 在注入环境里不存在
+function clickElement(id) { const el = resolveEl(id); ... }
+// ✓ 对：把逻辑内联进函数体（当前 page-fns.js 就是这么写的）
+```
+
+`dev/fixtures/dom-test.html` 里有一组「序列化执行」测试专门守这条（用 `new Function` 只保留源码再调用）。
+
+### 4.2 注入函数**不能 throw**
+
+`executeScript` 会**吞掉**异常只留空结果，错误信息退化成"没有返回结果"。
+约定：页面侧一律 `return { __err: '...' }` 或 `return { found:false, error:'...' }`，
+由 `lib/host-chrome.js` 的 `callTab()` 还原成真实错误。
+
+### 4.3 两类工具**永不混装**（DeepSeek API 限制，实测）
+
+| 端点 | 自定义 function 工具 + 服务端搜索 | 结果 |
+|---|---|---|
+| Chat Completions | 混装 | **HTTP 200 但服务端搜索被静默丢弃**（不报错！） |
+| Anthropic Messages | 混装 | 服务端搜索可用，但触发深度搜索时**自定义工具被遮蔽** |
+
+所以：**Agent 模式只放自定义工具**（搜索走 REST，5 元/千次）；**Chat 模式只放服务端工具**。
+详见 `README.md` 的「两种对话模式」。
+
+### 4.4 密钥永不进仓库
+
+- 产品代码里没有任何 key，只从 `chrome.storage.local` 读（用户在 ⚙ 里填）
+- 测试脚本从仓库根 `.env` 读（`dev/load-env.mjs`），`.env` 已被 gitignore
+- 仓库有 pre-commit 扫描（`dev/git-hooks/pre-commit`），需要每个 clone 配一次：
+  `git config core.hooksPath dev/git-hooks`
+
+### 4.5 支付类必须人工确认，密码字段永远拒绝
+
+`forbidden`（密码）→ 直接拒绝，连"允许"按钮都没有
+`payment`（支付/下单/结算/购买/转账/退款）→ **任何档位、任何站点规则都要确认**
+`submit`（提交/发送/删除/保存）→ 按档位
+`read` → 放行
+
+这条不要为了"少打扰用户"而放宽。
+
+---
+
+## 5. 待办（按价值排序）
+
+### P0 · 跨域 iframe 操作（唯一"功能真的断掉"的地方）
+
+**现状**：`page-fns.js` 的 `snapshotPage` 只穿透**同源** iframe（`el.contentDocument`），
+跨域只计数（`framesCross`）。很多登录/支付流程嵌在跨域 iframe 里，这些现在摸不到。
+
+**改造要点**（建议路径）：
+1. `lib/host-chrome.js` 的 `callTab()` 增加 `allFrames: true` 参数支持：
+   `chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func, args })`
+   返回数组里每项带 `frameId`。
+2. 元素 id 里加 frame 维度：现在是 `e{token}_{gen}_{seq}`，改成
+   `e{token}_{frameId}_{gen}_{seq}`；每个 frame 有自己的注册表（本来就是，因为隔离世界按 frame 分）。
+3. 点击/输入时按 id 里的 frameId 决定注入到哪个 frame
+   （`target: { tabId, frameIds: [frameId] }`）。
+4. 快照合并：主 frame 跑一遍拿同源 + 自身元素，再对每个跨域 frame 各跑一遍，
+   合并结果并标注 `[frame#3]` 前缀。
+5. 测试：`dev/fixtures/` 加一个跨域 iframe 夹具（需要两个端口模拟不同 origin，
+   `dev/serve.mjs` 已有，可以再起一个端口），然后加进 `dom-test.html` 的断言。
+
+**注意**：跨域 frame 里的元素坐标是 frame 内的，`getBoundingClientRect` 不跨 frame ——
+但因为我们直接在 frame 内 dispatch 事件，所以不影响。
+
+### P1 · 跨窗口
+
+现在所有工具都用 `chrome.tabs.query({ currentWindow: true })` 和
+`lastFocusedWindow`，只能操作当前窗口。要支持多窗口需要：
+- `browser_list_tabs` 增加 `windowId` 维度（现在打平了）
+- 目标 tab 记录里带上 windowId，`switch_tab` 时聚焦对应窗口
+
+### P2 · MCP 增量与 OAuth
+
+- `notifications/tools/list_changed` 未处理，每轮 `refresh()` 重拉全部工具列表（多一次往返）
+- 只支持静态 Header 鉴权，OAuth 类服务器（GitHub/Slack）接不了
+
+### P3 · 产品化缺口（不在原 README 待办里）
+
+- **会话导出/搜索**：现在会话只在 `chrome.storage.local`，无法分享或检索
+- **成本可见性**：有单轮 token 计数，没有累计/预估
+- **上架准备**：隐私政策、`<all_urls>` 权限说明、审核材料
+
+### 已知无解
+
+- 封闭 shadow root（`mode:"closed"`）：标准上从外部访问不到
+- 截图视觉兜底：DeepSeek 文本模型不适用
+
+---
+
+## 6. 怎么验证你的改动没弄坏东西
+
+### 6.1 纯逻辑（秒级，改完先跑这个）
+
+```bash
+node dev/test-compact.mjs   # 19 项
+node dev/test-skills.mjs    # 24 项
+node dev/test-mcp.mjs       # 18 项（自带测试服务器，会自己拉起）
+```
+
+### 6.2 页面能力（改 page-fns.js 必跑）
+
+```bash
+node dev/serve.mjs          # 起了之后常驻
+# 浏览器打开 http://127.0.0.1:8099/dev/fixtures/dom-test.html
+# 应显示「20 通过，0 失败」
+```
+
+这个页面会自己造 shadow root + 同源 iframe + 普通元素，并**模拟 `executeScript` 的序列化隔离**
+（`new Function(只保留源码)`）来验证注入函数是否自包含。
+
+### 6.3 真浏览器 E2E（最硬，改任何东西都建议跑）
+
+```powershell
+# a. 起 preview 服务器（如果没跑）
+node dev/serve.mjs
+
+# b. 起独立 Edge（独立 profile，不碰日常浏览器）
+$edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+$dist = "D:\xiaozhai.dev\chrome-extension-helper\dist"
+node dev/build.mjs
+Start-Process $edge -ArgumentList @(
+  "--user-data-dir=$env:TEMP\dsh-edge-ext",
+  "--remote-debugging-port=9333",
+  "--load-extension=$dist","--disable-extensions-except=$dist",
+  "--no-first-run","--no-default-browser-check","--window-size=520,900","about:blank"
+)
+
+# c. 跑（key 从 .env 读）
+node dev/e2e-edge.mjs 9333       # 应显示「12 通过，0 失败」
+
+# d. 收尾
+taskkill /PID <pid> /T /F
+```
+
+**判据是目标页面自己记录的操作日志**（`dev/fixtures/tab-a.html` 会记「输入框被写入」「按钮被点击」），
+不是模型的自述 —— 跑完看那两行有没有增长。
+
+> 为什么用 Edge 不用 Chrome：Chrome 158 已移除 `--load-extension`，且 `chrome://inspect`
+> 的调试端口对外部程序一律拒绝（`403 Rejected … use --remote-allow-origins`）。
+> Edge 158 两者都还支持。**不要**给日常浏览器加 `--remote-allow-origins=*`，那等于把
+> 整个浏览器（含全部登录态）开放给本机任意程序。
+
+详细版见 `docs/dev-setup.md`。
+
+---
+
+## 7. 当前状态快照
+
+```
+commit      829fa0e (main == origin/main)
+version     0.3.0
+dist/       46.3 KB，chrome --pack-extension 校验通过
+测试        19 + 24 + 18 = 61 单测；20 页面断言；12 真浏览器 E2E
+```
+
+**测试用的 Edge 实例是临时的**：`--user-data-dir=%TEMP%\dsh-edge-ext`，跑完应该 `taskkill` 掉。
+日常使用的是 Chrome 里加载的 `dist/`，两者互不影响。
+
+---
+
+## 8. 沟通约定
+
+- 用户是中文，回答用中文
+- 这个用户会**亲自实测**并贴日志回来，而且经常能发现我漏掉的问题（跨标签误点、审批卡消失、
+  id 频繁失效都是他实测发现的）。**不要只说"应该可以"，要给出可验证的判据。**
+- 改完必须跑第 6 节的验证；失败信息要能指向原因，不要退化成"没有返回结果"这种废话
+- 提交前跑一遍 `git status`，确认没有把 `dist/`、`.research/`、`.env` 带进去

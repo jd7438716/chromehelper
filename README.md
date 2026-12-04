@@ -24,6 +24,8 @@ Copy-Item .env.example .env      # 然后填 DEEPSEEK_API_KEY=sk-...
 
 详细的密钥放置位置、三层测试、真浏览器 E2E 与排障见 **[docs/dev-setup.md](docs/dev-setup.md)**。
 
+> **接手这个项目？先读 [docs/HANDOFF.md](docs/HANDOFF.md)** —— 自包含的交接说明：架构地图、不可违背的约束、待办优先级、验证方法。
+
 ---
 
 ## 架构：运行时在侧栏页，不在 Service Worker
