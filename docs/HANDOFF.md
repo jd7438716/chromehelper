@@ -3,7 +3,7 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-04（0.6.0：跨域 iframe + 跨窗口 + MCP 增量），扩展版本 `0.6.0`。
+> 最后更新：2026-12-04（0.7.0：跨域 iframe + 跨窗口 + MCP 增量 + 会话导出/搜索/用量），扩展版本 `0.7.0`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
@@ -72,8 +72,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 
 | 脚本 | 状态 |
 |---|---|
-| `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `e2e-windows.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
-| `start-edge.ps1` | 起独立 Edge 给 E2E 用（只开调试端口，扩展由脚本装载） |
+| `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `e2e-windows.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 || `start-edge.ps1` | 起独立 Edge 给 E2E 用（只开调试端口，扩展由脚本装载） |
 | `ext-id.mjs` | 取扩展 id + 确认扩展页真能用（SW 休眠 / 被浏览器阻止都靠它兜底） |
 | `preview.html` + `preview-host.js` | 把侧栏当普通网页跑（stub 掉 `chrome.*`，页面读写是假的），不装扩展就能调 UI |
 | `e2e.mjs` | **已废**：Chrome 时代的旧 E2E，新版 Chrome 上跑不起来（见 6.3）；但它会断言「控制台无异常」，这点值得移植 |
@@ -91,6 +90,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   工具列表按 30s TTL 复用（不再每轮 `tools/list`），服务器 `notifications/tools/list_changed`
   通过 GET 通知流实时失效（0.6.0）
 - **上下文压缩**：超 24k token 把旧轮次压成摘要注入 system
+- **会话**：导出 Markdown（单个/全部）、关键词搜索（标题+正文）、累计 token 与可选费用估算（0.7.0）
 - **安全**：三档权限（严格/标准/自动）+ 站点规则 + 四级动作分级（read/submit/payment/forbidden）+ 审批决策写进工具结果
 - **跨标签**：目标标签页是**显式状态**，`switch_tab({focus:false})` 后台接管不抢前台
 - **跨窗口**（0.5.0）：`list_tabs` 按窗口分组列出全部窗口并标出聚焦窗口；`switch_tab`/`open_tab`
@@ -213,12 +213,24 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - token 存 `chrome.storage.local`，过期前刷新；`Authorization: Bearer` 只对**该服务器**生效
 - 注意：token 是密钥，绝不能进日志/工具结果（参照 4.4）
 
-### P1 · 产品化缺口（不在原 README 待办里）
+### ✅ 已完成（0.7.0）· 会话导出 / 搜索 + 成本可见性
 
-- **会话导出/搜索**：现在会话只在 `chrome.storage.local`，无法分享或检索
-- **成本可见性**：有单轮 token 计数，没有累计/预估
+- 纯逻辑抽到 `lib/session-tools.js`（`toMarkdown / search / addUsage / sumUsage / estimateCost /
+  formatTokens / formatCost / fileName`），不碰 chrome 与 DOM，所以能 `node dev/test-sessions.mjs` 直接测
+- **导出**：会话列表工具栏「导出全部」+ 每行 `⇩` 单个导出；Blob + `<a download>`，文件名带时间戳；
+  正文里出现三反引号时自动换四反引号围栏，不会撑破文档
+- **搜索**：会话栏顶部搜索框，匹配标题 + 全部消息正文（含工具结果），命中行显示高亮片段；
+  输入时只重绘列表、不重绘输入框（否则每敲一个字就丢焦点）
+- **用量**：每轮结束累加 `session.usage = {input, output, turns}`；底部常驻一行
+  「本会话 ↑x ↓y · 累计 ↑a ↓b」，**填了单价才显示「约 ¥…」**（设置里两个可留空的 ¥/百万 tokens 字段）
+  —— 没填就不估算，绝不编一个假价格
+- 验证：`dev/test-sessions.mjs` 31 项；`dev/e2e-edge.mjs` 加 5 项（底部 token 行、搜索过滤、
+  导出内容、导出反馈、填单价才出费用）→ 共 18 项
+
+### P1 · 产品化缺口（剩余）
+
 - **上架准备**：隐私政策、`<all_urls>` 权限说明、审核材料
-- **控制台异常只覆盖了模型 E2E**：`e2e-edge.mjs` 现在会断言侧栏页没有未捕获异常 /
+- **控制台异常只覆盖了模型 E2E**：`e2e-edge.mjs` 会断言侧栏页没有未捕获异常 /
   未处理 rejection，`e2e-frames.mjs` 与 `e2e-windows.mjs` 还没加同样的钩子
 
 ### 已知无解
@@ -237,7 +249,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 三层测试直接 `import` 仓库里的源码，**完全不读 `dist/`** —— 所以测试全绿也证明不了
 浏览器里跑的是新代码。反过来，改了源码忘了重载，现象就是「一点效果都没有」。
-（运行时报错也只有侧栏页自己的控制台看得到，见第 5 节 P3 那条 E2E 缺口。）
+（运行时报错也只有侧栏页自己的控制台看得到，见第 5 节那条「控制台异常只覆盖了模型 E2E」。）
 
 ### 6.1 纯逻辑（秒级，改完先跑这个）
 
@@ -245,6 +257,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 node dev/test-compact.mjs   # 19 项
 node dev/test-skills.mjs    # 24 项
 node dev/test-mcp.mjs       # 26 项（自带测试服务器，会自己拉起）
+node dev/test-sessions.mjs  # 31 项：会话导出 markdown / 搜索 / 用量与费用估算
 ```
 
 ### 6.2 页面能力（改 page-fns.js 必跑）
@@ -272,7 +285,7 @@ powershell -File dev/start-edge.ps1 -Fresh
 # c. 跑三套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
 node dev/e2e-frames.mjs 9333     # 跨域 iframe，26 项，不调模型（免费）
 node dev/e2e-windows.mjs 9333    # 跨窗口，16 项，不调模型（免费）
-node dev/e2e-edge.mjs 9333       # 模型端到端，13 项，key 从 .env 读
+node dev/e2e-edge.mjs 9333       # 模型端到端，18 项，key 从 .env 读
 
 # d. 收尾
 taskkill /PID <pid> /T /F
@@ -296,10 +309,10 @@ taskkill /PID <pid> /T /F
 ## 7. 当前状态快照
 
 ```
-commit      以 git log -1 为准（本轮动了 lib/ 与 docs/）
-version     0.6.0
-dist/       16 个文件，约 137 KB（zip 后约 47 KB）
-测试        19 + 24 + 26 = 69 单测；22 页面断言；26 跨域 frame；16 跨窗口；13 模型 E2E
+commit      以 git log -1 为准（本轮动了 lib/、sidepanel.* 与 docs/）
+version     0.7.0
+dist/       17 个文件，约 151 KB（zip 后约 54 KB）
+测试        19 + 24 + 26 + 31 = 100 单测；22 页面断言；26 跨域 frame；16 跨窗口；18 模型 E2E
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。

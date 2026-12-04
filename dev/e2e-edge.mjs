@@ -154,5 +154,52 @@ console.log('\n[7] 侧栏页未捕获异常');
 const panelErrors = await pp.evalAsync('return (window.__e2eErrors || []).slice(0, 5);');
 ok('运行期间没有未捕获异常 / 未处理的 rejection', Array.isArray(panelErrors) && panelErrors.length === 0, (panelErrors || []).join(' | ').slice(0, 140));
 
+// ── 8. 会话导出 / 搜索 / 用量（0.7.0）──
+console.log('\n[8] 会话导出与搜索');
+const usageLine = await pp.evalAsync("const el = document.querySelector('#usageLine'); return el ? el.textContent : '(missing)';");
+ok('底部显示本会话与累计 token', /本会话 ↑\d/.test(String(usageLine)) && /累计 ↑/.test(String(usageLine)), String(usageLine).slice(0, 90));
+
+const searchState = await pp.evalAsync(`
+  document.querySelector('#btnSessions').click();
+  await new Promise((r) => setTimeout(r, 120));
+  const input = document.querySelector('.session-search');
+  if (!input) return { err: 'search input 不存在' };
+  const total = document.querySelectorAll('.session-item').length;
+  input.value = 'hello';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 120));
+  const items = [...document.querySelectorAll('.session-item')];
+  return { total, filtered: items.length, text: items.map((i) => i.textContent).join(' | ').slice(0, 160) };
+`);
+ok('搜索框能按正文过滤会话', searchState.filtered === 1 && /hello/.test(String(searchState.text)), JSON.stringify(searchState).slice(0, 140));
+
+const exportState = await pp.evalAsync(`
+  const app = window.__APP__;
+  const md = app.sessionTools.toMarkdown(app.S.sessions[0], { model: app.S.settings.model });
+  const btn = document.querySelector('.session-exp');
+  let clicked = false;
+  if (btn) { btn.click(); clicked = true; }
+  await new Promise((r) => setTimeout(r, 150));
+  const notice = [...document.querySelectorAll('.notice, .msg, .bubble')].map((n) => n.textContent).join(' ').slice(-200);
+  return { clicked, hasMd: md.includes('# ') && md.includes('hello'), notice };
+`);
+ok('导出 markdown 含对话内容', exportState.hasMd === true);
+ok('点导出会给出反馈', exportState.clicked === true && /导出/.test(String(exportState.notice)), String(exportState.notice).slice(-60));
+
+const costLine = await pp.evalAsync(`
+  const app = window.__APP__;
+  const before = app.S.settings.priceIn;
+  app.S.settings.priceIn = 1;
+  app.S.settings.priceOut = 2;
+  app.renderUsage();
+  const withPrice = document.querySelector('#usageLine').textContent;
+  app.S.settings.priceIn = before;
+  app.S.settings.priceOut = null;
+  app.renderUsage();
+  const without = document.querySelector('#usageLine').textContent;
+  return { withPrice, without };
+`);
+ok('填了单价才显示费用估算', /约 ¥/.test(String(costLine.withPrice)) && !/¥/.test(String(costLine.without)), costLine.withPrice.slice(0, 70));
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

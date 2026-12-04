@@ -470,6 +470,8 @@
       finalizeLive();
       renderTranscript(session.messages);
       renderSessions();
+      if (lastUsage) SESSION_TOOLS.addUsage(session, lastUsage);
+      renderUsage();
       setStatus(lastUsage ? `tokens ↑${lastUsage.input ?? 0} ↓${lastUsage.output ?? 0}` : '');
       await save({ sessions: S.sessions, currentId: S.currentId, settings: S.settings });
     } catch (err) {
@@ -497,13 +499,79 @@
     statusEl.classList.toggle('hidden', !t);
   }
 
-  // ───────────── 会话列表 ─────────────
+  // ───────────── 会话列表（搜索 + 导出）─────────────
+  let sessionsQuery = '';
+
+  function downloadText(text, filename) {
+    const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  function exportSessions(list, label) {
+    if (!list || !list.length) return;
+    const md = list.map((s) => SESSION_TOOLS.toMarkdown(s, { model: S.settings.model })).join('\n---\n\n');
+    downloadText(md, SESSION_TOOLS.fileName(label, Date.now()));
+    appendNotice(`已导出 ${list.length} 个对话（Markdown）`);
+  }
+
   function renderSessions() {
     sessionsBar.innerHTML = '';
-    for (const s of S.sessions) {
+    const toolbar = el('div', 'session-toolbar');
+    const search = el('input', 'session-search');
+    search.type = 'search';
+    search.placeholder = '搜索对话（标题 / 内容）';
+    search.value = sessionsQuery;
+    search.oninput = () => { sessionsQuery = search.value; fillSessionList(); };
+    search.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Escape') { search.value = ''; sessionsQuery = ''; fillSessionList(); } };
+    toolbar.appendChild(search);
+    const expAll = el('button', 'ghost session-export', '导出全部');
+    expAll.type = 'button';
+    expAll.title = '把当前所有对话导出成一个 Markdown 文件';
+    expAll.onclick = () => exportSessions(S.sessions, '全部对话');
+    toolbar.appendChild(expAll);
+    sessionsBar.appendChild(toolbar);
+    const listBox = el('div', 'session-list');
+    listBox.id = 'sessionList';
+    sessionsBar.appendChild(listBox);
+    fillSessionList();
+  }
+
+  function fillSessionList() {
+    const box = $('#sessionList');
+    if (!box) return;
+    box.innerHTML = '';
+    const results = SESSION_TOOLS.search(S.sessions, sessionsQuery);
+    if (!results.length) {
+      box.appendChild(el('div', 'session-empty', sessionsQuery ? '没有匹配的对话' : '还没有对话'));
+      return;
+    }
+    for (const r of results) {
+      const s = r.session;
       const item = el('div', 'session-item' + (s.id === S.currentId ? ' active' : ''));
-      item.appendChild(el('span', 'title', s.title || '新对话'));
+      const title = el('span', 'title', s.title || '新对话');
+      item.appendChild(title);
+      if (!sessionsQuery && s.usage && (s.usage.input || s.usage.output)) {
+        const u = SESSION_TOOLS.sumUsage([s]);
+        item.appendChild(el('span', 'session-usage', '↑' + SESSION_TOOLS.formatTokens(u.input) + ' ↓' + SESSION_TOOLS.formatTokens(u.output)));
+      } else if (sessionsQuery && r.snippet) {
+        const snip = el('span', 'session-snippet', r.snippet);
+        snip.title = r.snippet;
+        item.appendChild(snip);
+      }
+      const exp = el('span', 'del session-exp', '⇩');
+      exp.title = '导出这个对话（Markdown）';
+      exp.onclick = (e) => { e.stopPropagation(); exportSessions([s], s.title || '对话'); };
+      item.appendChild(exp);
       const del = el('span', 'del', '×');
+      del.title = '删除';
       del.onclick = async (e) => {
         e.stopPropagation();
         S.sessions = S.sessions.filter((x) => x.id !== s.id);
@@ -512,6 +580,7 @@
         await save({ sessions: S.sessions, currentId: S.currentId });
         renderSessions();
         renderTranscript(currentSession().messages);
+        renderUsage();
       };
       item.appendChild(del);
       item.onclick = () => {
@@ -520,9 +589,26 @@
         sessionsBar.classList.add('hidden');
         renderSessions();
         renderTranscript(currentSession().messages);
+        renderUsage();
       };
-      sessionsBar.appendChild(item);
+      box.appendChild(item);
     }
+  }
+
+  /** 底部常驻用量：本会话 tokens + 全部累计（填了单价才显示估算费用） */
+  function renderUsage() {
+    const cur = SESSION_TOOLS.sumUsage([currentSession()]);
+    const all = SESSION_TOOLS.sumUsage(S.sessions);
+    const pin = S.settings.priceIn;
+    const pout = S.settings.priceOut;
+    const cost = SESSION_TOOLS.estimateCost(all, pin, pout);
+    const parts = [
+      `本会话 ↑${SESSION_TOOLS.formatTokens(cur.input)} ↓${SESSION_TOOLS.formatTokens(cur.output)}`,
+      `累计 ↑${SESSION_TOOLS.formatTokens(all.input)} ↓${SESSION_TOOLS.formatTokens(all.output)}`,
+    ];
+    if (cost != null) parts.push('约 ' + SESSION_TOOLS.formatCost(cost));
+    const line = $('#usageLine');
+    if (line) line.textContent = parts.join(' · ');
   }
 
   // ───────────── 输入 ─────────────
@@ -562,6 +648,8 @@
     $('#cfgMaxTokens').value = S.settings.maxTokens || 4096;
     $('#cfgThinking').checked = S.settings.thinking !== false;
     $('#cfgPerm').value = S.settings.permission || 'standard';
+    $('#cfgPriceIn').value = S.settings.priceIn != null ? S.settings.priceIn : '';
+    $('#cfgPriceOut').value = S.settings.priceOut != null ? S.settings.priceOut : '';
     renderRules();
     $('#settings').showModal();
   }
@@ -573,11 +661,16 @@
     S.settings.maxTokens = Number($('#cfgMaxTokens').value) || 4096;
     S.settings.thinking = $('#cfgThinking').checked;
     S.settings.permission = $('#cfgPerm').value || 'standard';
+    const pin = $('#cfgPriceIn').value.trim();
+    const pout = $('#cfgPriceOut').value.trim();
+    S.settings.priceIn = pin === '' ? null : Math.max(0, Number(pin) || 0);
+    S.settings.priceOut = pout === '' ? null : Math.max(0, Number(pout) || 0);
     const key = $('#cfgKey').value.trim();
     if (key && !key.includes('•')) S.settings.apiKey = key;
     modePill.textContent = S.settings.mode === 'chat' ? 'Chat' : 'Agent';
     modeDot.classList.toggle('off', !S.settings.apiKey);
     await save({ settings: S.settings });
+    renderUsage();
     $('#settings').close();
   };
 
@@ -809,11 +902,12 @@
     modeDot.classList.toggle('off', !S.settings.apiKey);
     renderSessions();
     renderTranscript(currentSession().messages);
+    renderUsage();
     if (!S.settings.apiKey) setTimeout(openSettings, 400);
     // 后台预热 MCP（失败只记录，不打扰）
     if (S.mcp.servers.length) mcpClient.refresh().catch(() => {});
   })();
 
   // 供 dev 预览使用
-  window.__APP__ = { S, runTurn, host, mcpClient };
+  window.__APP__ = { S, runTurn, host, mcpClient, sessionTools: SESSION_TOOLS, renderUsage, renderSessions, exportSessions };
 })();

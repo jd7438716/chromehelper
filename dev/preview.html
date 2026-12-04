@@ -54,14 +54,11 @@
       document.head.appendChild(s);
     });
 
-    await load('../lib/markdown.js');
-    await load('../lib/skills.js');
-    await load('../lib/compact.js');
-    await load('../lib/page-fns.js');
-    await load('../lib/host-chrome.js');
-    await load('../lib/mcp.js');
-    await load('../lib/deepseek.js');
-    await load('../lib/agent.js');
+    // 脚本列表直接从 sidepanel.html 里取（顺序也照抄），
+    // 省得以后新增 lib 又忘记加进 preview —— 漏一个就是一片 ReferenceError。
+    // sidepanel.js 要留到最后：preview-host.js 必须先 stub 好 chrome.*
+    const scriptSrcs = [...src.matchAll(/<script\s+src="([^"]+)"/g)].map((m) => m[1]);
+    for (const rel of scriptSrcs.filter((r) => !/sidepanel\.js$/.test(r))) await load('../' + rel);
     await load('./preview-host.js');   // 只 stub chrome.*，产品代码真实运行
     await load('../sidepanel.js');
 

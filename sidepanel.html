@@ -29,6 +29,7 @@
   <footer class="composer">
     <div class="composer-meta">
       <div class="status hidden" id="status"></div>
+      <span class="usage" id="usageLine"></span>
       <span class="hint" id="hint">Enter 发送 · Shift+Enter 换行</span>
     </div>
     <div class="composer-row">
@@ -72,6 +73,18 @@
           <span>开启深度思考</span>
         </label>
       </div>
+
+      <div class="row">
+        <label class="field">
+          <span>输入单价（元 / 百万 tokens，可留空）</span>
+          <input type="number" id="cfgPriceIn" min="0" step="0.01" placeholder="留空则不估算" />
+        </label>
+        <label class="field">
+          <span>输出单价（元 / 百万 tokens，可留空）</span>
+          <input type="number" id="cfgPriceOut" min="0" step="0.01" placeholder="留空则不估算" />
+        </label>
+      </div>
+      <p class="note">填了单价后，底部会按累计 token 估算花费（按你填的价目表算，可能与实际账单有差异；留空就只显示 token）。</p>
 
       <label class="field">
         <span>权限档位（提交类操作要不要每次问你）</span>
@@ -172,6 +185,7 @@ requires: [browser_snapshot]
 
   <script src="lib/markdown.js"></script>
   <script src="lib/skills.js"></script>
+  <script src="lib/session-tools.js"></script>
   <script src="lib/compact.js"></script>
   <script src="lib/page-fns.js"></script>
   <script src="lib/host-chrome.js"></script>

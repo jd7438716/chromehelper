@@ -86,6 +86,23 @@ body {
 .session-item .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-item .del { color: var(--fg-faint); font-size: 12px; padding: 0 2px; }
 .session-item .del:hover { color: var(--danger); }
+.session-toolbar { display: flex; gap: 6px; align-items: center; padding: 2px 3px 6px; }
+.session-search {
+  flex: 1 1 auto; min-width: 0; font: inherit; font-size: 12px;
+  padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--fg);
+}
+.session-search:focus { outline: none; border-color: var(--accent); }
+.session-export { flex: 0 0 auto; font-size: 11.5px; padding: 4px 8px; }
+.session-list { display: flex; flex-direction: column; }
+.session-usage, .session-snippet {
+  color: var(--fg-faint); font-size: 10.5px; font-family: var(--mono);
+  max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.session-snippet { font-family: inherit; opacity: 0.9; }
+.session-exp { cursor: pointer; }
+.session-exp:hover { color: var(--accent); }
+.session-empty { padding: 10px 9px; font-size: 12px; color: var(--fg-faint); }
 
 /* ── chat ── */
 .chat {
@@ -217,6 +234,11 @@ body {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .status.hidden { display: none; }
+/* 底部常驻用量：本会话 + 全部累计（token 一定显示，费用只在填了单价时出现） */
+.usage {
+  font-size: 10.5px; color: var(--fg-faint); font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 /* 快捷键提示只在输入时出现：不输入的时候这一行留给 tokens 状态，不抢空间也不抢眼 */
 .hint {
   margin-left: auto; white-space: nowrap; font-size: 10.5px; color: var(--fg-faint);
