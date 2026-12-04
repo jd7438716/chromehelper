@@ -31,7 +31,7 @@
 
   // ───────────── 状态 ─────────────
   const S = {
-    settings: { apiKey: '', model: 'deepseek-flash', mode: 'agent', thinking: true, maxTokens: 4096 },
+    settings: { apiKey: '', model: 'deepseek-flash', mode: 'agent', thinking: true, maxTokens: 4096, permission: 'standard' },
     sessions: [],
     currentId: null,
     skills: { custom: [], disabled: [] },
@@ -110,6 +110,7 @@
   // ───────────── 浏览器工具宿主 ─────────────
   const host = CHROME_HOST.makeHost({
     getSiteRule: (h) => S.rules[h] || 'ask',
+    getTier: () => S.settings.permission || 'standard',
     requestApproval: (toolUse, meta) => askApproval(toolUse, meta),
     onLog: (e) => { if (e && e.text) appendNotice(e.text, e.level); },
   });
@@ -158,6 +159,13 @@
   // ───────────── 渲染：历史消息 ─────────────
   function renderTranscript(messages) {
     chatEl.innerHTML = '';
+    const session = currentSession();
+    if (session && session.summary) {
+      const d = el('details', 'thinking');
+      d.appendChild(el('summary', null, '较早的对话已压缩为摘要（点开查看）'));
+      d.appendChild(el('div', 'body', session.summary));
+      chatEl.appendChild(d);
+    }
     const results = new Map();
     for (const m of messages || []) {
       if (m.role === 'user' && Array.isArray(m.content)) {
@@ -287,19 +295,26 @@
       const actions = el('div', 'actions');
       const yes = el('button', 'primary', '允许');
       const no = el('button', 'ghost', '拒绝');
-      actions.append(yes, no);
+      const always = el('button', 'ghost tiny', '本站点始终允许');
+      actions.append(yes, no, always);
       card.appendChild(actions);
       l.root.appendChild(card);
       scrollDown();
-      const done = (allow) => {
+      const done = (allow, why) => {
         card.classList.add('resolved');
         actions.remove();
-        card.appendChild(el('div', 'detail', allow ? '已允许' : '已拒绝'));
+        card.appendChild(el('div', 'detail', allow ? '已允许' + (why ? '（' + why + '）' : '') : '已拒绝'));
         scrollDown();
         resolve(allow);
       };
       yes.onclick = () => done(true);
       no.onclick = () => done(false);
+      always.onclick = async () => {
+        S.rules[meta.host] = 'allow';
+        await save({ siteRules: S.rules });
+        appendNotice(`已把 ${meta.host} 设为放行，之后该站点的提交类操作不再询问（支付类仍然会问）`);
+        done(true, '已加入站点放行');
+      };
     });
   }
 
@@ -545,6 +560,7 @@
     $('#cfgMode').value = S.settings.mode || 'agent';
     $('#cfgMaxTokens').value = S.settings.maxTokens || 4096;
     $('#cfgThinking').checked = S.settings.thinking !== false;
+    $('#cfgPerm').value = S.settings.permission || 'standard';
     renderRules();
     $('#settings').showModal();
   }
@@ -555,6 +571,7 @@
     S.settings.mode = $('#cfgMode').value;
     S.settings.maxTokens = Number($('#cfgMaxTokens').value) || 4096;
     S.settings.thinking = $('#cfgThinking').checked;
+    S.settings.permission = $('#cfgPerm').value || 'standard';
     const key = $('#cfgKey').value.trim();
     if (key && !key.includes('•')) S.settings.apiKey = key;
     modePill.textContent = S.settings.mode === 'chat' ? 'Chat' : 'Agent';

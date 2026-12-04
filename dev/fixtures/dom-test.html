@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>page-fns DOM 穿透测试</title>
+  <style>
+    body { font: 13px/1.6 ui-monospace, monospace; padding: 16px; }
+    #out { white-space: pre-wrap; background: #f6f6f8; padding: 12px; border-radius: 8px; }
+    .ok { color: #137a3f; } .bad { color: #c02020; }
+  </style>
+</head>
+<body>
+  <h3>page-fns 穿透测试</h3>
+  <p>
+    <button id="plain-btn">普通按钮</button>
+    <input id="plain-input" placeholder="普通输入框" />
+  </p>
+  <div id="shadow-host"></div>
+  <div id="frame-host"></div>
+  <pre id="out">running…</pre>
+
+  <script src="/lib/page-fns.js"></script>
+  <script>
+    const logs = [];
+    const t = (name, cond, extra) => logs.push((cond ? '✓ ' : '✗ ') + name + (extra ? '  → ' + extra : ''));
+    // 注入函数不 throw，失败时返回 {__err}；两种都要能取到原因
+    const errOf = (fn) => {
+      try { const r = fn(); return (r && r.__err) || ''; }
+      catch (e) { return (e && e.message) || ''; }
+    };
+
+    // 造 open shadow root
+    const host = document.getElementById('shadow-host');
+    const sr = host.attachShadow({ mode: 'open' });
+    sr.innerHTML = '<div><button id="sb">shadow-按钮</button><input id="si" placeholder="shadow-输入框" /></div>';
+
+    // 造同源 iframe
+    const frame = document.createElement('iframe');
+    frame.srcdoc = '<button id="fb">iframe-按钮</button><p>inner</p>';
+    frame.width = '320';
+    frame.height = '80';
+    document.getElementById('frame-host').appendChild(frame);
+
+    setTimeout(() => {
+      try {
+        const snap = PAGE.snapshotPage(150, 'full');
+        t('快照包含普通按钮', snap.elements.includes('普通按钮'));
+        t('穿透 shadow root', snap.elements.includes('[shadow]') && snap.elements.includes('shadow-按钮'));
+        t('穿透同源 iframe', snap.elements.includes('[iframe]') && snap.elements.includes('iframe-按钮'));
+        t('统计同源框架数', snap.framesSame >= 1, 'framesSame=' + snap.framesSame);
+
+        const pick = (kw) => {
+          const line = snap.elements.split('\n').find((l) => l.includes(kw));
+          const m = line && /\[(e\d+_\d+)\]/.exec(line);
+          return m ? m[1] : null;
+        };
+        const shadowBtn = pick('shadow-按钮');
+        const shadowInput = pick('shadow-输入框');
+        const frameBtn = pick('iframe-按钮');
+        t('能取到 shadow 元素 id', !!shadowBtn, shadowBtn);
+        t('能取到 iframe 元素 id', !!frameBtn, frameBtn);
+
+        const meta = PAGE.elementMeta(shadowBtn);
+        t('shadow 元素 meta 正确', meta.found && meta.tag === 'button' && meta.inShadow === true, JSON.stringify(meta).slice(0, 120));
+
+        let clicked = false;
+        sr.getElementById('sb').addEventListener('click', () => { clicked = true; });
+        PAGE.clickElement(shadowBtn);
+        t('点击 shadow 内按钮生效', clicked);
+
+        PAGE.typeIntoElement(shadowInput, 'shadow 输入成功', false);
+        t('向 shadow 内输入生效', sr.getElementById('si').value === 'shadow 输入成功', sr.getElementById('si').value);
+
+        let frameClicked = false;
+        frame.contentDocument.getElementById('fb').addEventListener('click', () => { frameClicked = true; });
+        PAGE.clickElement(frameBtn);
+        t('点击 iframe 内按钮生效', frameClicked);
+
+        // 重新快照 → 旧 id 必须失效且报错可读
+        PAGE.snapshotPage(150, 'full');
+        const staleErr = errOf(() => PAGE.clickElement(shadowBtn));
+        t('旧 id 失效并给出可操作提示', /重新|snapshot/.test(staleErr), staleErr);
+
+        const ghostErr = errOf(() => PAGE.clickElement('e9999'));
+        t('不存在的 id 提示重新快照', /重新|snapshot|格式/.test(ghostErr), ghostErr);
+
+        const raw = PAGE.clickElement('e9999');
+        t('失败时返回 {__err} 而不是抛异常', !!(raw && raw.__err), raw && raw.__err ? String(raw.__err).slice(0, 40) : JSON.stringify(raw));
+      } catch (err) {
+        logs.push('✗ 抛异常：' + (err && err.message));
+      }
+
+      // ── [6] 模拟 chrome.scripting 的注入：只保留函数自身源码，隔离世界里没有任何外层变量 ──
+      const iso = (fn) => new Function('return (' + fn.toString() + ')')();
+      try {
+        const snap2 = iso(PAGE.snapshotPage)(150, 'full');
+        t('[序列化] snapshotPage 可独立执行', !!snap2 && snap2.count > 0, 'count=' + (snap2 && snap2.count));
+        const pick2 = (kw) => {
+          const line = snap2.elements.split('\n').find((l) => l.includes(kw));
+          const m = line && /\[(e\d+_\d+)\]/.exec(line);
+          return m ? m[1] : null;
+        };
+        const sid = pick2('shadow-按钮');
+        const iid = pick2('shadow-输入框');
+        const meta2 = iso(PAGE.elementMeta)(sid);
+        t('[序列化] elementMeta 可独立执行', meta2.found === true, JSON.stringify(meta2).slice(0, 60));
+        let clicked2 = false;
+        sr.getElementById('sb').addEventListener('click', () => { clicked2 = true; });
+        iso(PAGE.clickElement)(sid);
+        t('[序列化] clickElement 可独立执行', clicked2);
+        iso(PAGE.typeIntoElement)(iid, 'iso-ok', false);
+        t('[序列化] typeIntoElement 可独立执行', sr.getElementById('si').value === 'iso-ok', sr.getElementById('si').value);
+        const sc = iso(PAGE.scrollPage)(10);
+        t('[序列化] scrollPage 可独立执行', !!sc && sc.ok === true);
+      } catch (e) {
+        logs.push('✗ [序列化] 抛异常：' + (e && e.message));
+      }
+      const bad = logs.filter((l) => l.startsWith('✗')).length;
+      document.getElementById('out').textContent = logs.join('\n') + '\n\n结果：' + (logs.length - bad) + ' 通过，' + bad + ' 失败';
+    }, 600);
+  </script>
+</body>
+</html>

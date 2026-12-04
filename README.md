@@ -82,13 +82,24 @@ requires: [browser_snapshot, web_search]
 
 ---
 
+## 上下文压缩
+
+长对话不会撑爆。估算 token 超过预算（24k）时，把**较老的完整轮次**交给模型压成一段工作记录，摘要注入 system prompt，`messages` 只保留最近几轮。
+
+切点是关键：只能落在「用户发起的普通消息」之前，保证 head 里的 `tool_use` / `tool_result` 一定成对、tail 一定从干净的用户轮开始。`dev/test-compact.mjs` 用穷举 `keepTail` 的方式盯着这条不变量。
+
+摘要提示词里**明确要求不保留页面元素 id** —— id 在刷新后必定失效，留在摘要里只会诱导模型误点。
+
 ## 安全：分层，而不是靠提示词
 
 | 层 | 做法 |
 |---|---|
 | **动作分级** | `forbidden`（密码字段，永远拒绝）/ `payment`（支付、下单、结算、购买、转账、退款 → 必须确认）/ `submit`（提交、发送、删除、保存、授权 → 按站点规则）/ `read`（放行） |
 | **判定依据** | 执行前注入 `elementMeta(id)` 读 `tag/type/label`，**不看模型自述**。模型说"这个按钮很安全"没用 |
-| **站点规则** | 按域名设 放行 / 询问 / 禁止。规则改不了上面两条：支付类永远要确认，密码永远拒绝 |
+| **元素 id 防误点** | id 形如 `e3_12`（`e{快照代号}_{序号}`）。**旧快照的 id 永远不会命中新快照的元素** —— 页面变了就必然报错让你重新快照，而不是静默点到别的按钮上 |
+| **穿透但不越权** | open shadow root 与同源 iframe 会一起扫描；跨域 iframe 只计数、不操作 |
+| **权限档位** | 三档可切：**严格**（提交类一律确认）/ **标准**（按站点规则，未配置则询问）/ **自动**（提交类直接放行）。支付类在三档下都必须确认，密码字段永远拒绝 |
+| **站点规则** | 按域名设 放行 / 询问 / 禁止；审批卡上还有一键「本站点始终允许」，点完该站点提交类不再询问（支付类仍然会问） |
 | **Skill / MCP 绕不过去** | 门禁在工具层，不在提示词层。恶意 skill 或恶意 MCP 服务器可以说服模型，但点不动危险按钮 |
 | **数据最小化** | API Key 只存 `chrome.storage.local`，只发往 `api.deepseek.com`；Markdown 先整体转义；链接仅允许 `http/https/mailto/#/` |
 
@@ -100,26 +111,28 @@ requires: [browser_snapshot, web_search]
 
 - DeepSeek 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就拒绝下单）
 - 审批闭环：支付类点击 → 确认卡（标题区分「支付/下单类」与「提交类」）→ 允许执行 / 拒绝后模型如实回报"页面保持原状"
-- **增量快照**：同页二次调用返回"页面无变化（6 个可交互元素）"，省 token 且信号更明确
+- **增量快照**：同页二次调用返回"页面无变化（6 个可交互元素）"
+- **上下文压缩**：`dev/test-compact.mjs` 19 项全通过（含穷举 keepTail 验证切点不拆散工具对）
+- **DOM 穿透**：`dev/fixtures/dom-test.html` **18 项**全通过 —— open shadow root 内的按钮/输入框、同源 iframe 内的按钮都能读、能点、能输入；旧 id 会被准确拒绝；还有一组**「序列化执行」**测试（用 `new Function` 只保留函数源码，模拟 `chrome.scripting` 的隔离世界）
 - **MCP**：`dev/test-mcp.mjs` 18 项全通过（JSON + SSE、会话头、错误隔离、多服务器）；UI 里接入本地服务器后模型成功调用 `mcp__…__add` 得到 579
 - **Skill**：导入 → 立即出现在列表 → 模型调 `load_skill` 取正文并按步骤执行；解析器 24 项测试
 - `chrome --pack-extension` 打包成功
 
 **未验证**
 
-- 真实站点上的注入效果（复杂 DOM、iframe、Shadow DOM）
+- 真实站点上的注入效果（超复杂 DOM、跨域 iframe）
 - 自动化装载扩展：本机 Chrome 158 已彻底移除 `--load-extension`（连日志都不提路径），`dev/e2e.mjs` 跑不通，只能手动加载。**Playwright 的 `launchPersistentContext` 走的是同一个开关，同样会被挡** —— 所以在当前 Chrome 上做不了自动化装载的回归，替代方案是 `dev/preview.html`（跑的是真实产品代码，只有 chrome.* 被 stub）
 
 ---
 
 ## 已知限制 / 待办
 
-- [ ] 会话压缩：长任务会撑爆上下文（文本模型没有视觉兜底，DOM 全量几轮就满）
-- [ ] 元素 id 跨快照失效：目前靠"增量快照 + 报错提示重新 snapshot"，可以更友好
-- [ ] iframe / Shadow DOM 穿透
-- [ ] MCP 通知（`notifications/tools/list_changed`）目前不处理，每轮重新握手
-- [ ] OAuth 类 MCP 服务器（只需静态 Header 的可以）
-- [ ] 截图兜底（需要多模态模型）
+- [ ] 跨域 iframe：只能计数，不能操作（需要 `allFrames` 注入 + 每帧独立注册表，改动较大）
+- [ ] 封闭 shadow root（`mode: "closed"`）：标准无法从外部访问
+- [ ] MCP 通知（`notifications/tools/list_changed`）不处理，每轮重新拉取工具列表
+- [ ] OAuth 类 MCP 服务器（目前只支持静态 Header 鉴权）
+- [ ] 截图兜底（需要多模态模型，DeepSeek 文本模型不适用）
+- [ ] Skill 无签名校验：从 URL 导入时无法验证来源，需要自己看清内容再导入
 
 ---
 
@@ -127,6 +140,7 @@ requires: [browser_snapshot, web_search]
 
 ```bash
 node dev/serve.mjs          # preview：http://127.0.0.1:8099/dev/preview.html
+node dev/test-compact.mjs   # 上下文压缩切点与摘要请求（19 项）
 node dev/test-skills.mjs    # Skill 解析/合并/索引（24 项）
 node dev/test-mcp.mjs       # MCP 客户端端到端（18 项，自带测试服务器）
 node dev/probe.mjs          # DeepSeek 能力探针（端点差异、混合工具、流式结构）
@@ -134,6 +148,18 @@ node dev/mcp-test-server.mjs  # 独立的 MCP 测试服务器（8098）
 node dev/build.mjs          # 产出 dist/
 node dev/e2e.mjs            # 真 Chrome 端到端（需 Chrome 仍支持 --load-extension）
 ```
+
+`dev/fixtures/dom-test.html` 是页面侧的回归页：造出 shadow root + 同源 iframe + 普通元素，验证快照穿透、点击、输入、旧 id 拒绝。浏览器打开 `http://127.0.0.1:8099/dev/fixtures/dom-test.html` 即可（17 项断言）。
+
+## 踩过的坑（都留了测试）
+
+| 坑 | 现象 | 教训 |
+|---|---|---|
+| **注入函数必须完全自包含** | 快照正常、点击/输入全部报错 `Cannot read properties of null (reading 'tag')` | `executeScript({func})` **只序列化函数自身源码**，注入到隔离世界后拿不到任何外层变量。当时把"按 id 取元素"抽成了外层 `resolveEl`，于是 `snapshotPage`（自包含）能用，另外三个（引用了它）全挂 |
+| **注入函数不能 throw** | 友好错误（"id 来自第 1 次快照…"）全都退化成"页面脚本没有返回结果" | `executeScript` 会**吞掉**注入函数抛出的异常，只留一个空结果。现在页面侧统一 `return {__err: '...'}`，由 `host-chrome` 还原成真实错误 —— 这个 pattern 也是 Cebian 注释里踩过的 |
+| **id 跨快照复用会误点** | 重新快照后旧 id 静默指向新元素 | id 带上快照代号 `e{gen}_{序号}`，旧 id 必然报错 |
+| **SW 被回收后 port 静默失效** | 点发送毫无反应，无报错 | 运行时放进侧栏页，彻底不用 port |
+| **服务端搜索与自定义工具混装会静默降级** | HTTP 200，但模型说"我没有联网搜索工具" | 两种模式硬隔离 |
 
 `dev/preview.html` 是这套东西的主要回归手段：它 stub 掉 `chrome.*`，但 **agent 循环、工具、Skill、MCP、UI 全部是产品代码**，页面换成一个假京东商品页。参数：`?key=sk-xxx&mode=agent|chat`。
 

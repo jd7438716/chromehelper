@@ -8,13 +8,13 @@
   // ── 假页面 ──
   const PAGE_URL = 'https://item.jd.com/100012345.html';
   const PAGE_TITLE = '【某牌 X3】主动降噪蓝牙耳机 - 京东';
-  const ELEMENTS = [
-    '[e1] input(text) ph="搜索商品"',
-    '[e2] button "搜索"',
-    '[e3] a "某牌 X3 降噪耳机 ¥399" → https://item.jd.com/100012345.html',
-    '[e4] button "加入购物车"',
-    '[e5] button "立即购买" ⚠提交类',
-    '[e6] a "评价(2.3万)" → #comments',
+  const LABELS = [
+    'input(text) ph="搜索商品"',
+    'button "搜索"',
+    'a "某牌 X3 降噪耳机 ¥399" → https://item.jd.com/100012345.html',
+    'button "加入购物车"',
+    'button "立即购买" ⚠提交类',
+    'a "评价(2.3万)" → #comments',
   ];
   const TEXT = '某牌 X3 主动降噪蓝牙耳机，40dB 深度降噪，续航 36 小时，售价 ¥399。月销 2 万+，好评率 98%。';
 
@@ -27,28 +27,35 @@
   };
 
   let snapState = null; // 模拟页面侧 __dshSnap
+  let snapGen = 0;
+
+  // 与真页面一致：id 带快照代号 e{gen}_{n}
+  const normId = (id) => {
+    const m = /^e\d+_(\d+)$/.exec(String(id || ''));
+    return m ? 'e' + m[1] : id;
+  };
 
   function fakeSnapshotPage(limit, mode) {
-    const count = ELEMENTS.length;
-    const base = { url: PAGE_URL, title: PAGE_TITLE, scrolled: 0, pageHeight: 3200, viewportHeight: 800, count };
-    const keys = ELEMENTS.map((l) => l.split('"')[1] || l);
+    snapGen++;
+    const lines = LABELS.map((l, i) => `[e${snapGen}_${i + 1}] ${l}`);
+    const base = { url: PAGE_URL, title: PAGE_TITLE, scrolled: 0, pageHeight: 3200, viewportHeight: 800, count: lines.length, framesSame: 0, framesCross: 0 };
     if (mode === 'delta' && snapState) {
       const prev = new Set(snapState.keys);
-      const fresh = ELEMENTS.filter((l) => !prev.has(l.split('"')[1] || l));
-      snapState = { keys };
+      const fresh = lines.filter((l, i) => !prev.has(LABELS[i]));
+      snapState = { keys: LABELS.slice() };
       return { ...base, mode: 'delta', newElements: fresh.join('\n'), goneCount: 0, scrollChanged: false, heightChanged: false, text: '' };
     }
-    snapState = { keys };
-    return { ...base, mode: 'full', elements: ELEMENTS.join('\n'), text: TEXT };
+    snapState = { keys: LABELS.slice() };
+    return { ...base, mode: 'full', elements: lines.join('\n'), text: TEXT };
   }
 
   function fakeClickElement(id) {
-    const m = META[id];
+    const m = META[normId(id)];
     if (!m) throw new Error('元素不存在或已过期: ' + id + '（请重新 snapshot）');
     return { ok: true, tag: m.tag, text: m.label };
   }
   function fakeTypeIntoElement(id, text) {
-    const m = META[id];
+    const m = META[normId(id)];
     if (!m) throw new Error('元素不存在或已过期: ' + id);
     if (m.isPassword) throw new Error('拒绝向密码字段输入内容，请用户手动输入。');
     return { ok: true, tag: m.tag, value: text };
@@ -59,7 +66,7 @@
 
   const HANDLERS = {
     snapshotPage: (args) => fakeSnapshotPage(args[0], args[1]),
-    elementMeta: (args) => META[args[0]] || { found: false, id: args[0] },
+    elementMeta: (args) => META[normId(args[0])] || { found: false, id: args[0] },
     clickElement: (args) => fakeClickElement(args[0]),
     typeIntoElement: (args) => fakeTypeIntoElement(args[0], args[1]),
     scrollPage: (args) => fakeScrollPage(args[0]),
