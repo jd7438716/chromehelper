@@ -3,7 +3,8 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：commit `829fa0e`，扩展版本 `0.3.0`。
+> 最后更新：2026-12-04（基于 commit `99b0815`），扩展版本 `0.3.0`。
+> 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
 
@@ -58,13 +59,22 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 | 想改什么 | 去哪 |
 |---|---|
 | 加/改浏览器工具 | `lib/host-chrome.js` → `makeHost()` 里的 `tools` 数组 |
-| 改风险判定 / 审批 | `lib/host-chrome.js` → `classify()` 与 `authorize()`（L303） |
+| 改风险判定 / 审批 | `lib/host-chrome.js` → `classify()`（L15）与 `authorize()`（L303） |
 | 页面侧能力（快照/点击） | `lib/page-fns.js`（注意铁律） |
-| 系统提示词 | `sidepanel.js` → `SYSTEM_AGENT`（L20 附近） |
+| 系统提示词 | `sidepanel.js` → `SYSTEM_AGENT`（L15） |
 | agent 循环 / 工具装配 | `sidepanel.js` → `buildTools()` L119、`runAgent()` L415 |
 | 上下文压缩 | `sidepanel.js` → `maybeCompact()` L388 + `lib/compact.js` |
 | 审批卡片 UI | `sidepanel.js` → `askApproval()` L282 |
 | MCP | `lib/mcp.js` + `sidepanel.js` 的「MCP 界面」段 |
+
+**`dev/` 里哪些是活的**（第一次进来别乱挑脚本）：
+
+| 脚本 | 状态 |
+|---|---|
+| `build.mjs` `serve.mjs` `e2e-edge.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
+| `preview.html` + `preview-host.js` | 把侧栏当普通网页跑（stub 掉 `chrome.*`，页面读写是假的），不装扩展就能调 UI |
+| `e2e.mjs` | **已废**：Chrome 时代的旧 E2E，新版 Chrome 上跑不起来（见 6.3）；但它会断言「控制台无异常」，这点值得移植 |
+| `probe*.mjs` `attach.mjs` `diag-edge.mjs` | 一次性排查脚本（CDP 端口探测 / 附身），别再往里加东西 |
 
 ---
 
@@ -143,6 +153,9 @@ function clickElement(id) { const el = resolveEl(id); ... }
    返回数组里每项带 `frameId`。
 2. 元素 id 里加 frame 维度：现在是 `e{token}_{gen}_{seq}`，改成
    `e{token}_{frameId}_{gen}_{seq}`；每个 frame 有自己的注册表（本来就是，因为隔离世界按 frame 分）。
+   改格式会波及：`lib/page-fns.js` 里 3 处解析正则（L184 / L217 / L253）、
+   `id 格式不对，应形如 ek3f9_1_12` 的文案、`dom-test.html` 的相关断言、README 的示例。
+   顺手别破掉「旧 id 仍然可用」这条契约 —— dom-test 有专门断言守它。
 3. 点击/输入时按 id 里的 frameId 决定注入到哪个 frame
    （`target: { tabId, frameIds: [frameId] }`）。
 4. 快照合并：主 frame 跑一遍拿同源 + 自身元素，再对每个跨域 frame 各跑一遍，
@@ -170,6 +183,8 @@ function clickElement(id) { const el = resolveEl(id); ... }
 - **会话导出/搜索**：现在会话只在 `chrome.storage.local`，无法分享或检索
 - **成本可见性**：有单轮 token 计数，没有累计/预估
 - **上架准备**：隐私政策、`<all_urls>` 权限说明、审核材料
+- **E2E 不抓控制台异常**：`dev/e2e-edge.mjs` 只断言工具调用和页面日志，侧栏页抛的
+  `Runtime.exceptionThrown` 没人管（旧 `dev/e2e.mjs` 有这段逻辑，可移植）
 
 ### 已知无解
 
@@ -179,6 +194,15 @@ function clickElement(id) { const el = resolveEl(id); ... }
 ---
 
 ## 6. 怎么验证你的改动没弄坏东西
+
+### 6.0 先记住：测试通过 ≠ 你浏览器里跑的是新代码
+
+`node dev/build.mjs` 只是把源码复制进 `dist/`。Chrome 里装的那份必须**去 `chrome://extensions`
+点该扩展的重新加载，再关掉旧侧栏重新打开**才换成新的。
+
+三层测试直接 `import` 仓库里的源码，**完全不读 `dist/`** —— 所以测试全绿也证明不了
+浏览器里跑的是新代码。反过来，改了源码忘了重载，现象就是「一点效果都没有」。
+（运行时报错也只有侧栏页自己的控制台看得到，见第 5 节 P3 那条 E2E 缺口。）
 
 ### 6.1 纯逻辑（秒级，改完先跑这个）
 
@@ -238,11 +262,13 @@ taskkill /PID <pid> /T /F
 ## 7. 当前状态快照
 
 ```
-commit      829fa0e (main == origin/main)
+commit      99b0815（写本节时的 HEAD，以 git log -1 为准）
 version     0.3.0
-dist/       46.3 KB，chrome --pack-extension 校验通过
+dist/       16 个文件，约 123 KB（zip 后约 44 KB），chrome --pack-extension 校验通过
 测试        19 + 24 + 18 = 61 单测；20 页面断言；12 真浏览器 E2E
 ```
+
+**改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。
 
 **测试用的 Edge 实例是临时的**：`--user-data-dir=%TEMP%\dsh-edge-ext`，跑完应该 `taskkill` 掉。
 日常使用的是 Chrome 里加载的 `dist/`，两者互不影响。
