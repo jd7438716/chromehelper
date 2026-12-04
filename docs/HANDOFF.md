@@ -3,7 +3,7 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-04（基于 commit `99b0815`），扩展版本 `0.3.0`。
+> 最后更新：2026-12-04（0.4.0，跨域 iframe 已落地），扩展版本 `0.4.0`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
@@ -66,15 +66,18 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 | 上下文压缩 | `sidepanel.js` → `maybeCompact()` L388 + `lib/compact.js` |
 | 审批卡片 UI | `sidepanel.js` → `askApproval()` L282 |
 | MCP | `lib/mcp.js` + `sidepanel.js` 的「MCP 界面」段 |
+| 跨域 frame 路由 | `lib/host-chrome.js` → `frameMap` / `frameOfElement()` / `rememberFrames()`（见 4.6） |
 
 **`dev/` 里哪些是活的**（第一次进来别乱挑脚本）：
 
 | 脚本 | 状态 |
 |---|---|
-| `build.mjs` `serve.mjs` `e2e-edge.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
+| `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
+| `start-edge.ps1` | 起独立 Edge 给 E2E 用（只开调试端口，扩展由脚本装载） |
+| `ext-id.mjs` | 取扩展 id + 确认扩展页真能用（SW 休眠 / 被浏览器阻止都靠它兜底） |
 | `preview.html` + `preview-host.js` | 把侧栏当普通网页跑（stub 掉 `chrome.*`，页面读写是假的），不装扩展就能调 UI |
 | `e2e.mjs` | **已废**：Chrome 时代的旧 E2E，新版 Chrome 上跑不起来（见 6.3）；但它会断言「控制台无异常」，这点值得移植 |
-| `probe*.mjs` `attach.mjs` `diag-edge.mjs` | 一次性排查脚本（CDP 端口探测 / 附身），别再往里加东西 |
+| `probe*.mjs` `attach.mjs` `diag-edge.mjs` | 一次性排查脚本（CDP 端口探测 / 附身 / 扩展是否被阻止），别再往里加东西 |
 
 ---
 
@@ -89,6 +92,9 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 - **安全**：三档权限（严格/标准/自动）+ 站点规则 + 四级动作分级（read/submit/payment/forbidden）+ 审批决策写进工具结果
 - **跨标签**：目标标签页是**显式状态**，`switch_tab({focus:false})` 后台接管不抢前台
 - **DOM**：open shadow root + 同源 iframe 穿透；元素 id 按身份复用
+- **跨域 iframe**（0.4.0）：`allFrames` 逐帧扫描，跨域 / 二级跨域 frame 里的元素带 `[frame#N]`
+  出现在快照里，点击/输入/审批按「id → frameId」路由到元素所在 frame；
+  单次最多 12 个 frame、200 行元素；`sandbox` 且无 `allow-scripts` 的框架读得到、点了无反应（沙箱语义）
 
 ---
 
@@ -120,7 +126,7 @@ function clickElement(id) { const el = resolveEl(id); ... }
 | Anthropic Messages | 混装 | 服务端搜索可用，但触发深度搜索时**自定义工具被遮蔽** |
 
 所以：**Agent 模式只放自定义工具**（搜索走 REST，5 元/千次）；**Chat 模式只放服务端工具**。
-详见 `README.md` 的「两种对话模式」。
+详见 `README.md` 的「Agent 还是 Chat」。
 
 ### 4.4 密钥永不进仓库
 
@@ -138,53 +144,59 @@ function clickElement(id) { const el = resolveEl(id); ... }
 
 这条不要为了"少打扰用户"而放宽。
 
+### 4.6 跨域 frame 靠「id → frameId 路由表」，不靠 id 里编码 frame
+
+`lib/page-fns.js` 的 id 格式**故意没动**（仍是 `e{token}_{gen}_{seq}`）：元素只在它自己那个
+frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪个 frame 产出的」。
+
+- 快照链路：`host.snapshot()` → `callAllFrames()` 逐帧注入 → `rememberFrames()` 记下每帧产出的 id
+- 点击/输入/`authorize()` 读元信息时：`callTab(fn, args, tabId, frameOfElement(id))`，
+  即 `target: { tabId, frameIds: [frameId] }`
+- **新增任何「按 id 操作元素」的工具，都必须复用这条路由**，否则跨域元素会报"不在当前快照里"
+- 路由表在 `switch_tab` / `open_tab` / `close_tab(目标)` / `navigate` 时清空（frameId 会变）
+
+顺带一条实测事实：在隔离世界里 `dispatchEvent` 出来的点击，**页面自己的监听器会收到**
+（跨域 frame 也一样），所以 `getBoundingClientRect` 不跨 frame 这件事不影响我们 ——
+我们从来不在父页面算坐标，而是直接在元素所在 frame 里派发事件。
+
 ---
 
 ## 5. 待办（按价值排序）
 
-### P0 · 跨域 iframe 操作（唯一"功能真的断掉"的地方）
+### ✅ 已完成（0.4.0，原 P0）· 跨域 iframe 操作
 
-**现状**：`page-fns.js` 的 `snapshotPage` 只穿透**同源** iframe（`el.contentDocument`），
-跨域只计数（`framesCross`）。很多登录/支付流程嵌在跨域 iframe 里，这些现在摸不到。
+做完了，但**落地的方案和当初写在下面的猜法不一样**，留档避免以后又绕回去：
 
-**改造要点**（建议路径）：
-1. `lib/host-chrome.js` 的 `callTab()` 增加 `allFrames: true` 参数支持：
-   `chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func, args })`
-   返回数组里每项带 `frameId`。
-2. 元素 id 里加 frame 维度：现在是 `e{token}_{gen}_{seq}`，改成
-   `e{token}_{frameId}_{gen}_{seq}`；每个 frame 有自己的注册表（本来就是，因为隔离世界按 frame 分）。
-   改格式会波及：`lib/page-fns.js` 里 3 处解析正则（L184 / L217 / L253）、
-   `id 格式不对，应形如 ek3f9_1_12` 的文案、`dom-test.html` 的相关断言、README 的示例。
-   顺手别破掉「旧 id 仍然可用」这条契约 —— dom-test 有专门断言守它。
-3. 点击/输入时按 id 里的 frameId 决定注入到哪个 frame
-   （`target: { tabId, frameIds: [frameId] }`）。
-4. 快照合并：主 frame 跑一遍拿同源 + 自身元素，再对每个跨域 frame 各跑一遍，
-   合并结果并标注 `[frame#3]` 前缀。
-5. 测试：`dev/fixtures/` 加一个跨域 iframe 夹具（需要两个端口模拟不同 origin，
-   `dev/serve.mjs` 已有，可以再起一个端口），然后加进 `dom-test.html` 的断言。
+1. `callTab(fn, args, tabId, frameId)` 支持定帧；新增 `callAllFrames()` 走 `target: { tabId, allFrames: true }`
+2. **id 格式没动**（原计划 `e{token}_{frameId}_{gen}_{seq}`）。改成**宿主维护「id → frameId」路由表**：
+   page-fns 的 3 处解析正则、错误文案、"旧 id 仍可用"契约全部不用改，dom-test 的老断言一句没动
+3. 快照合并：`snapshotPage(limit, mode, { topOnly: true })` 让每个 frame 只扫自己
+   （同源 iframe 会被 allFrames 当成独立帧再注入一次，不 topOnly 就会重复）；
+   子帧元素行加 `[frame#N]` 前缀，头部给 `[frame#N] host（跨域/同源）` 索引
+4. 任一子帧首次快照返回全量时，整体退回全量（避免增量/全量混在一张快照里）
+5. 测试：`dev/fixtures/frames.html`（127.0.0.1 主页面 + `localhost` 跨域 + 二级跨域 + sandbox 框架）、
+   `dev/e2e-frames.mjs` 24 项断言（不调模型、免费），dom-test 增了 `ids` 与 `topOnly` 两条
 
-**注意**：跨域 frame 里的元素坐标是 frame 内的，`getBoundingClientRect` 不跨 frame ——
-但因为我们直接在 frame 内 dispatch 事件，所以不影响。
-
-### P1 · 跨窗口
+### P0 · 跨窗口
 
 现在所有工具都用 `chrome.tabs.query({ currentWindow: true })` 和
 `lastFocusedWindow`，只能操作当前窗口。要支持多窗口需要：
 - `browser_list_tabs` 增加 `windowId` 维度（现在打平了）
 - 目标 tab 记录里带上 windowId，`switch_tab` 时聚焦对应窗口
 
-### P2 · MCP 增量与 OAuth
+### P1 · MCP 增量与 OAuth
 
 - `notifications/tools/list_changed` 未处理，每轮 `refresh()` 重拉全部工具列表（多一次往返）
 - 只支持静态 Header 鉴权，OAuth 类服务器（GitHub/Slack）接不了
 
-### P3 · 产品化缺口（不在原 README 待办里）
+### P2 · 产品化缺口（不在原 README 待办里）
 
 - **会话导出/搜索**：现在会话只在 `chrome.storage.local`，无法分享或检索
 - **成本可见性**：有单轮 token 计数，没有累计/预估
 - **上架准备**：隐私政策、`<all_urls>` 权限说明、审核材料
-- **E2E 不抓控制台异常**：`dev/e2e-edge.mjs` 只断言工具调用和页面日志，侧栏页抛的
-  `Runtime.exceptionThrown` 没人管（旧 `dev/e2e.mjs` 有这段逻辑，可移植）
+- **E2E 不抓控制台异常**：`dev/e2e-edge.mjs` / `dev/e2e-frames.mjs` 都只断言工具调用和页面日志，
+  侧栏页抛的 `Runtime.exceptionThrown` 没人管（旧 `dev/e2e.mjs` 有这段逻辑，可移植）
+- **跨域 frame 的滚动**：`browser_scroll` 只滚主 frame，iframe 内部滚动还没做
 
 ### 已知无解
 
@@ -217,43 +229,41 @@ node dev/test-mcp.mjs       # 18 项（自带测试服务器，会自己拉起�
 ```bash
 node dev/serve.mjs          # 起了之后常驻
 # 浏览器打开 http://127.0.0.1:8099/dev/fixtures/dom-test.html
-# 应显示「20 通过，0 失败」
+# 应显示「22 通过，0 失败」
 ```
 
 这个页面会自己造 shadow root + 同源 iframe + 普通元素，并**模拟 `executeScript` 的序列化隔离**
-（`new Function(只保留源码)`）来验证注入函数是否自包含。
+（`new Function(只保留源码)`）来验证注入函数是否自包含；最近还加了「快照返回 ids」和
+「topOnly 不重复扫同源 iframe」两条，守跨域帧改造的边界。
 
 ### 6.3 真浏览器 E2E（最硬，改任何东西都建议跑）
 
 ```powershell
-# a. 起 preview 服务器（如果没跑）
+# a. 起 preview 服务器（如果没跑）—— dom-test / E2E 夹具都从这上面取
 node dev/serve.mjs
 
-# b. 起独立 Edge（独立 profile，不碰日常浏览器）
-$edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-$dist = "D:\xiaozhai.dev\chrome-extension-helper\dist"
+# b. build + 起独立 Edge（脚本会打印 pid；-Fresh 会重建临时 profile）
 node dev/build.mjs
-Start-Process $edge -ArgumentList @(
-  "--user-data-dir=$env:TEMP\dsh-edge-ext",
-  "--remote-debugging-port=9333",
-  "--load-extension=$dist","--disable-extensions-except=$dist",
-  "--no-first-run","--no-default-browser-check","--window-size=520,900","about:blank"
-)
+powershell -File dev/start-edge.ps1 -Fresh
 
-# c. 跑（key 从 .env 读）
-node dev/e2e-edge.mjs 9333       # 应显示「12 通过，0 失败」
+# c. 跑两套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
+node dev/e2e-frames.mjs 9333     # 跨域 iframe，24 项，不调模型（免费）
+node dev/e2e-edge.mjs 9333       # 模型端到端，12 项，key 从 .env 读
 
 # d. 收尾
 taskkill /PID <pid> /T /F
 ```
 
-**判据是目标页面自己记录的操作日志**（`dev/fixtures/tab-a.html` 会记「输入框被写入」「按钮被点击」），
-不是模型的自述 —— 跑完看那两行有没有增长。
+`e2e-edge` 的判据是目标页面自己记录的操作日志（`tab-a.html` 会记「输入框被写入」「按钮被点击」），
+不是模型的自述。`e2e-frames` 的判据同样来自页面：跨域 frame 里的操作会 `postMessage` 冒泡到顶层日志。
 
-> 为什么用 Edge 不用 Chrome：Chrome 158 已移除 `--load-extension`，且 `chrome://inspect`
-> 的调试端口对外部程序一律拒绝（`403 Rejected … use --remote-allow-origins`）。
-> Edge 158 两者都还支持。**不要**给日常浏览器加 `--remote-allow-origins=*`，那等于把
-> 整个浏览器（含全部登录态）开放给本机任意程序。
+> **不要再用 `--load-extension`**：Chrome 158 已移除；Edge 158 上名义可用，但复用 profile 时
+> 扩展会变成「已阻止」（`ERR_BLOCKED_BY_CLIENT`），症状是脚本报"扩展装了但被浏览器阻止运行"。
+> 现在 `dev/start-edge.ps1` 只开调试端口，扩展由 `dev/ext-id.mjs` 用 `Extensions.loadUnpacked` 装载。
+>
+> 为什么用 Edge 不用 Chrome：`chrome://inspect` 的调试端口对外部程序一律拒绝
+> （`403 Rejected … use --remote-allow-origins`）。**不要**给日常浏览器加 `--remote-allow-origins=*`，
+> 那等于把整个浏览器（含全部登录态）开放给本机任意程序。
 
 详细版见 `docs/dev-setup.md`。
 
@@ -262,16 +272,16 @@ taskkill /PID <pid> /T /F
 ## 7. 当前状态快照
 
 ```
-commit      99b0815（写本节时的 HEAD，以 git log -1 为准）
-version     0.3.0
-dist/       16 个文件，约 123 KB（zip 后约 44 KB），chrome --pack-extension 校验通过
-测试        19 + 24 + 18 = 61 单测；20 页面断言；12 真浏览器 E2E
+commit      以 git log -1 为准（本轮动了 lib/ 与 docs/）
+version     0.4.0
+dist/       16 个文件，约 131 KB（zip 后约 45 KB）
+测试        19 + 24 + 18 = 61 单测；22 页面断言；24 跨域 frame E2E；12 模型 E2E
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。
 
-**测试用的 Edge 实例是临时的**：`--user-data-dir=%TEMP%\dsh-edge-ext`，跑完应该 `taskkill` 掉。
-日常使用的是 Chrome 里加载的 `dist/`，两者互不影响。
+**测试用的 Edge 实例是临时的**：`dev/start-edge.ps1` 默认 `--user-data-dir=%TEMP%\dsh-e2e-profile`，
+跑完应该 `taskkill` 掉。日常使用的是 Chrome 里加载的 `dist/`，两者互不影响。
 
 ---
 

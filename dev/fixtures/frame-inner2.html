@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>二级跨域框架 · 127.0.0.1</title>
+  <style>
+    body { font: 12px/1.5 -apple-system, "Segoe UI", "PingFang SC", sans-serif; padding: 8px; margin: 0; }
+    button { font: inherit; padding: 4px 9px; border-radius: 6px; border: 1px solid #d8d8de; background: #1c7ed6; color: #fff; border-color: transparent; cursor: pointer; }
+    pre { background: #e7f5ff; padding: 5px; border-radius: 6px; margin: 5px 0; white-space: pre-wrap; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <b>二级框架（127.0.0.1，相对上一层是跨域）</b><br />
+  <button id="deep-btn">深层按钮</button>
+  <pre id="log">（暂无）</pre>
+
+  <script>
+    const log = document.getElementById('log');
+    let n = 0;
+    // 往顶层冒泡：跨域链路上 parent 也是跨域，用 '*' 目标即可
+    const write = (s) => {
+      if (n === 0) log.textContent = '';
+      log.textContent += ++n + '. ' + s + '\n';
+      try { parent.postMessage({ dshFrameLog: '深层 · ' + s }, '*'); } catch (_) {}
+    };
+    document.getElementById('deep-btn').addEventListener('click', () => write('深层按钮被点击'));
+  </script>
+</body>
+</html>

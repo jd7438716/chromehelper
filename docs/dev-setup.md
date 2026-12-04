@@ -36,33 +36,35 @@ Copy-Item .env.example .env
 | 层 | 命令 / 入口 | 依赖 | 覆盖范围 |
 |---|---|---|---|
 | 纯逻辑单测 | `node dev/test-compact.mjs`<br>`node dev/test-skills.mjs`<br>`node dev/test-mcp.mjs` | 无 | 压缩切点、Skill 解析、MCP 客户端 |
-| 页面能力 | 浏览器打开 `http://127.0.0.1:8099/dev/fixtures/dom-test.html` | preview 服务器 | DOM 穿透、id 稳定性、序列化执行（20 项） |
+| 页面能力 | 浏览器打开 `http://127.0.0.1:8099/dev/fixtures/dom-test.html` | preview 服务器 | DOM 穿透、id 稳定性、序列化执行、逐帧扫描（22 项） |
 | UI + 运行时 | `http://127.0.0.1:8099/dev/preview.html?key=…` | preview 服务器 | 侧栏 UI、agent 循环（chrome.* 被 stub） |
-| **真浏览器 E2E** | `node dev/e2e-edge.mjs 9333` | Edge 实例 + `.env` + preview 服务器 | 扩展真实装载、真实模型对话、真实页面操作（12 项） |
+| **真浏览器 E2E（跨域 frame）** | `node dev/e2e-frames.mjs 9333` | Edge 实例 + preview 服务器 | 跨域 / 二级跨域 iframe 的读、点、输入，id→frame 路由，审批门禁（24 项，不花钱） |
+| **真浏览器 E2E（模型）** | `node dev/e2e-edge.mjs 9333` | Edge 实例 + `.env` + preview 服务器 | 扩展真实装载、真实模型对话、真实页面操作（12 项） |
 
 preview 服务器：`node dev/serve.mjs`（监听 8099）。
 
 ## 3. 真浏览器 E2E：启动与清理
 
-Chrome 158 已移除 `--load-extension`，所以用**独立 Edge 实例**（独立 profile，不碰你日常浏览器）。
+**先 build，再起一个独立 Edge，然后让脚本自己把扩展装进去。**
 
 ```powershell
-$edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-$dist = "D:\xiaozhai.dev\chrome-extension-helper\dist"
-Start-Process $edge -ArgumentList @(
-  "--user-data-dir=$env:TEMP\dsh-edge-ext",
-  "--remote-debugging-port=9333",
-  "--load-extension=$dist",
-  "--disable-extensions-except=$dist",
-  "--no-first-run","--no-default-browser-check","--window-size=520,900","about:blank"
-)
-
-node dev/e2e-edge.mjs 9333          # 跑完会打印 12 项断言
-
-taskkill /PID <pid> /T /F           # 用完关掉
+node dev/build.mjs
+powershell -File dev/start-edge.ps1 -Fresh    # 打印 pid 与端口，默认 9333
+node dev/e2e-frames.mjs 9333                  # 跨域 iframe：不调模型，24 项
+node dev/e2e-edge.mjs 9333                    # 模型端到端：12 项，会真实调 DeepSeek
+taskkill /PID <pid> /T /F                     # 用完关掉
 ```
 
+**为什么不再用 `--load-extension`**：Chrome 158 已移除；Edge 158 名义上还有，但复用 profile 时会把扩展标成「已阻止」（`ERR_BLOCKED_BY_CLIENT`），脚本看到的症状是「扩展装了但被浏览器阻止运行」。现在改成启动时只开调试端口，扩展由脚本通过 CDP 的 `Extensions.loadUnpacked` 装载 —— 幂等、可重复、不依赖 profile 历史状态（见 `dev/ext-id.mjs`）。
+
 E2E 的判断依据是**目标页面自己记录的操作日志**（`dev/fixtures/tab-a.html` 里"被写入/被点击"会自增），不是模型的自述。
+
+`dev/e2e-frames.mjs` 用的是 `dev/fixtures/frames.html`：
+
+- 主页面跑在 `127.0.0.1:8099`，跨域 iframe 指向 **`localhost:8099`** —— 同一个服务、不同 host 就是不同 origin，不用起第二个端口
+- 跨域 iframe 里再嵌一层 `127.0.0.1` 的二级跨域，验证"帧套帧"也能覆盖
+- 另有一个 `sandbox`（不开 allow-scripts）的框架，专门验"某个 frame 注入不可用也不能拖垮整体"
+- 跨域里的操作结果由子页面 `postMessage` 冒泡到顶层日志，E2E 只读顶层页面就能判定
 
 ## 4. 排查清单
 
@@ -70,7 +72,8 @@ E2E 的判断依据是**目标页面自己记录的操作日志**（`dev/fixture
 |---|---|
 | `✗ 缺少 DEEPSEEK_API_KEY` | `.env` 没填，或填的是占位符 |
 | `e2e` 卡在「运行中…」 | 多半是弹了审批卡没人点；看侧栏里的 notice 文本 |
-| `node dev/e2e-edge.mjs` 报 target 未出现 | Edge 没起、端口不是 9333、或 `dist/` 没先 `node dev/build.mjs` |
+| 扩展装了但被浏览器阻止运行 | profile 状态坏了（`ERR_BLOCKED_BY_CLIENT`）：`start-edge.ps1 -Fresh` 重来，或手动删掉 profile 目录 |
+| 找不到扩展 id | SW 休眠属正常，脚本会用 `Extensions.loadUnpacked` 兜底；两个都失败才是真问题（Edge 没起 / 端口不对 / dist 没 build） |
 | 页面 `ERR_FILE_NOT_FOUND` | 拿 Chrome 内置扩展的 id 当成了我们的 |
 | `Unable to connect` / `/json/version` 404 | 那个端口不是 DevTools 端口 |
 
@@ -80,8 +83,9 @@ E2E 的判断依据是**目标页面自己记录的操作日志**（`dev/fixture
 |---|---|---|
 | `/json/*` HTTP 接口 | 全 404 | 正常 |
 | WebSocket 握手 | `403 Rejected … use --remote-allow-origins` | 允许 |
-| `--load-extension` | 已移除 | 仍支持 |
+| `--load-extension` | 已移除 | 名义可用，复用 profile 时会变「已阻止」→ **别用** |
+| CDP `Extensions.loadUnpacked` | 需 `--enable-unsafe-extension-debugging` | 直接可用 |
 
 Chrome 的 `chrome://inspect` 开关只启动服务器，仍拒绝所有 origin；要对主浏览器开放必须加 `--remote-allow-origins=*` —— **不要这么做**，那等于把整个浏览器（含全部登录态）开放给本机任意程序。
 
-探测脚本：`dev/probe-cdp3.mjs`（枚举本机 chrome/edge 的调试端口）、`dev/attach.mjs`（连上后列 target 并试跑脚本）。
+探测脚本：`dev/ext-id.mjs`（取扩展 id + 确认扩展页真能用）、`dev/probe-ext-state.mjs`（只看当前端口上扩展是「能用」还是「被阻止」）、`dev/probe-cdp3.mjs`（枚举本机 chrome/edge 的调试端口）、`dev/attach.mjs`（连上后列 target 并试跑脚本）。

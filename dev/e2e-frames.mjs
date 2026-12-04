@@ -1,0 +1,206 @@
+// dev/e2e-frames.mjs — 跨域 iframe 的端到端验证（不调模型，直接驱动扩展的 host 层）
+// 前置：已用 --load-extension 起 Edge（见 docs/dev-setup.md），并跑过 node dev/build.mjs
+// 用法: node dev/e2e-frames.mjs [port]
+//
+// 判据全部来自「页面自己记录的日志」和 host 的返回值，不看模型自述：
+//   - 跨域 frame 里的按钮/输入框能被 snapshot 看到
+//   - 按 id 点击/输入会路由到正确的 frame（跨域页面的日志真的增加）
+//   - 二级跨域（frame 套 frame）也能操作
+//   - sandbox 框架不会让整次快照报错
+//   - 主 frame 的老路径没被改坏
+import { findExtensionId, openPanelPage, DIST_DIR } from './ext-id.mjs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const PORT = Number(process.argv[2] || 9333);
+const BASE = `http://127.0.0.1:${PORT}`;
+const FIXTURE = 'http://127.0.0.1:8099/dev/fixtures/frames.html';
+const DIST = DIST_DIR;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const list = () => fetch(`${BASE}/json/list`).then((r) => r.json());
+
+function cdp(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  let id = 0;
+  const pending = new Map();
+  ws.addEventListener('message', (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+  });
+  const send = (method, params = {}) => new Promise((res, rej) => {
+    const myId = ++id;
+    pending.set(myId, (m) => (m.error ? rej(new Error(method + ': ' + m.error.message)) : res(m.result)));
+    ws.send(JSON.stringify({ id: myId, method, params }));
+    setTimeout(() => rej(new Error('rpc timeout: ' + method)), 20000);
+  });
+  const open = () => new Promise((res, rej) => {
+    ws.addEventListener('open', res, { once: true });
+    ws.addEventListener('error', () => rej(new Error('ws error')), { once: true });
+    setTimeout(() => rej(new Error('open timeout')), 8000);
+  });
+  const evalAsync = async (expr) => {
+    const r = await send('Runtime.evaluate', { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error('页面异常：' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
+    return r.result.value;
+  };
+  return { ws, send, open, evalAsync };
+}
+
+async function newPage(url) {
+  for (const method of ['PUT', 'GET']) {
+    const r = await fetch(`${BASE}/json/new?${encodeURIComponent(url)}`, { method });
+    if (r.ok) return r.json();
+  }
+  throw new Error('无法创建页面：' + url);
+}
+
+let pass = 0, fail = 0;
+const ok = (name, cond, extra) => {
+  if (cond) { pass++; console.log(`  ✓ ${name}${extra ? '  → ' + extra : ''}`); }
+  else { fail++; console.log(`  ✗ ${name}${extra ? '  → ' + extra : ''}`); }
+};
+
+// ── 1. 找扩展（service worker 可能已休眠，交给 findExtensionId 兜底）──
+console.log('\n[1] 识别扩展');
+const extId = await findExtensionId({ base: BASE, dist: DIST, cdp, list });
+ok('找到扩展 id', !!extId, extId || '(未找到，检查 Edge 是否带 --load-extension 启动)');
+if (!extId) process.exit(1);
+
+// ── 2. 打开夹具页并设为活动标签 ──
+console.log('\n[2] 打开跨域 iframe 夹具');
+const existing = (await list()).filter((t) => t.type === 'page' && t.url === FIXTURE);
+for (const t of existing) await fetch(`${BASE}/json/close/${t.id}`).catch(() => {});
+const fixture = await newPage(FIXTURE);
+await sleep(1800);
+const fp = cdp(fixture.webSocketDebuggerUrl);
+await fp.open();
+await fp.send('Runtime.enable');
+const logOf = async () => {
+  const l = await fp.evalAsync('const l=document.getElementById("log"); return l ? l.textContent.trim() : "(no log)"');
+  return String(l);
+};
+const startLog = await logOf();
+ok('夹具页已打开且日志干净', startLog.includes('暂无'), startLog.slice(0, 60));
+
+// ── 3. 打开侧栏页（host 层在扩展页里跑）──
+console.log('\n[3] 打开扩展页并驱动 host');
+const { pp } = await openPanelPage({ base: BASE, extId, cdp, list, newPage });
+ok('扩展页可用（不是被浏览器阻止的空壳）', true);
+
+const tabInfo = await pp.evalAsync(`
+  const [t] = await chrome.tabs.query({ url: ${JSON.stringify(FIXTURE)} });
+  if (!t) return { ok: false };
+  await chrome.tabs.update(t.id, { active: true });
+  return { ok: true, id: t.id };
+`);
+ok('夹具已设为活动标签', tabInfo.ok, JSON.stringify(tabInfo));
+
+// ── 4. 快照：跨域 frame 的元素必须出现 ──
+console.log('\n[4] 快照（逐帧扫描）');
+const snap = await pp.evalAsync(`
+  try { return await window.__APP__.host.snapshot('full'); }
+  catch (e) { return 'SNAPSHOT ERROR: ' + String((e && e.message) || e); }
+`);
+ok('快照没有报错', !String(snap).startsWith('SNAPSHOT ERROR'), String(snap).slice(0, 80));
+ok('能看到跨域 frame 的元素', String(snap).includes('跨域按钮'));
+ok('能看到二级跨域 frame 的元素', String(snap).includes('深层按钮'));
+ok('跨域元素的行带 [frame#N] 前缀', /\[frame#\d+\][^\n]*跨域按钮/.test(String(snap)));
+ok('仍能看到主 frame 的元素', String(snap).includes('主页面的按钮'));
+ok('sandbox 框架没有拖垮快照', /内嵌框架：\d+ 个/.test(String(snap)));
+
+const idOf = (kw) => {
+  const line = String(snap).split('\n').find((l) => l.includes(kw));
+  const m = line && /\[(e[a-z0-9]+_\d+_\d+)\]/.exec(line);
+  return m ? m[1] : null;
+};
+const crossBtn = idOf('跨域按钮');
+const crossInp = idOf('跨域输入框');
+const deepBtn = idOf('深层按钮');
+const topBtn = idOf('主页面的按钮');
+ok('解析出跨域按钮 id', !!crossBtn, crossBtn);
+ok('解析出跨域输入框 id', !!crossInp, crossInp);
+ok('解析出二级跨域按钮 id', !!deepBtn, deepBtn);
+
+// ── 5. 通过 host 的工具点跨域元素（含审批门禁链路）──
+console.log('\n[5] 点击/输入路由到正确的 frame');
+const clickRes = await pp.evalAsync(`
+  const { host } = window.__APP__;
+  const tool = host.tools.find((t) => t.name === 'browser_click');
+  try {
+    const r = await tool.run({ id: ${JSON.stringify(crossBtn)}, reason: 'e2e' });
+    return { ok: true, out: String(r) };
+  } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+`);
+ok('browser_click 成功', clickRes.ok, clickRes.ok ? String(clickRes.out).slice(0, 60) : clickRes.error);
+await sleep(500);
+ok('跨域框架的日志真的增加了（页面自己记的）', /跨域按钮被点击/.test(await logOf()), '');
+
+const typeRes = await pp.evalAsync(`
+  const { host } = window.__APP__;
+  const tool = host.tools.find((t) => t.name === 'browser_type');
+  try {
+    const r = await tool.run({ id: ${JSON.stringify(crossInp)}, text: 'hello-frame' });
+    return { ok: true, out: String(r) };
+  } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+`);
+ok('browser_type 成功', typeRes.ok, typeRes.ok ? String(typeRes.out).slice(0, 60) : typeRes.error);
+await sleep(500);
+ok('跨域输入框的写入被页面记录', /跨域输入框被写入「hello-frame」/.test(await logOf()), '');
+
+// 二级跨域（frame 套 frame）
+const deepRes = await pp.evalAsync(`
+  const { host } = window.__APP__;
+  const tool = host.tools.find((t) => t.name === 'browser_click');
+  try { return { ok: true, out: String(await tool.run({ id: ${JSON.stringify(deepBtn)}, reason: 'e2e-deep' })) }; }
+  catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+`);
+ok('二级跨域 frame 也能点', deepRes.ok, deepRes.ok ? String(deepRes.out).slice(0, 60) : deepRes.error);
+await sleep(600);
+const logAfterDeep = await logOf();
+ok('二级跨域的日志冒泡到顶层', /深层按钮被点击/.test(logAfterDeep), logAfterDeep.replace(/\n/g, ' | ').slice(0, 120));
+
+// 主 frame 回归
+const topRes = await pp.evalAsync(`
+  const { host } = window.__APP__;
+  const tool = host.tools.find((t) => t.name === 'browser_click');
+  try { return { ok: true, out: String(await tool.run({ id: ${JSON.stringify(topBtn)}, reason: 'e2e-top' })) }; }
+  catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+`);
+ok('主 frame 的元素照旧可点（没改坏）', topRes.ok, topRes.ok ? String(topRes.out).slice(0, 50) : topRes.error);
+await sleep(500);
+const logAfterTop = await logOf();
+ok('主 frame 的日志增加', /主页面按钮被点击/.test(logAfterTop), logAfterTop.replace(/\n/g, ' | ').slice(0, 140));
+
+// ── 6. 审批门禁也要打到正确的 frame（读不到元素信息就不该放行）──
+console.log('\n[6] 审批门禁走同一路由');
+const crossLink = idOf('跨域链接');
+const authRead = await pp.evalAsync(`
+  const { host } = window.__APP__;
+  const r = await host.authorize({ name: 'browser_click', input: { id: ${JSON.stringify(crossLink)} } });
+  return JSON.stringify(r);
+`);
+ok('读类元素直接放行（说明元信息读到了跨域 frame）', /true/.test(String(authRead)) && !/未执行|无法读取/.test(String(authRead)), String(authRead).slice(0, 90));
+
+// 提交类会真弹审批卡 —— E2E 里没人点，所以显式切自动档，验证「元信息确实读到了」而不是「读不到 → 未执行」
+const authSubmit = await pp.evalAsync(`
+  const { host, S } = window.__APP__;
+  const before = S.settings.permission;
+  S.settings.permission = 'auto';
+  try {
+    const r = await host.authorize({ name: 'browser_click', input: { id: ${JSON.stringify(crossBtn)} } });
+    return JSON.stringify({ r, before });
+  } finally { S.settings.permission = before; }
+`);
+ok('提交类按自动档放行（不是「未执行/读不到元信息」）', /自动档放行/.test(String(authSubmit)), String(authSubmit).slice(0, 110));
+
+// ── 7. 增量快照不丢 frame ──
+console.log('\n[7] 增量快照');
+const delta = await pp.evalAsync(`
+  try { return await window.__APP__.host.snapshot('auto'); }
+  catch (e) { return 'DELTA ERROR: ' + String((e && e.message) || e); }
+`);
+ok('增量快照没有报错', !String(delta).startsWith('DELTA ERROR'), String(delta).slice(0, 60));
+
+console.log(`\n结果：${pass} 通过，${fail} 失败`);
+process.exit(fail ? 1 : 0);

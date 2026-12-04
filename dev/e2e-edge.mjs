@@ -2,6 +2,7 @@
 // 前置：已用 --load-extension 启动一个带调试端口的 Edge（见 README「真浏览器端到端」）
 // 用法: node dev/e2e-edge.mjs [port]      （key 从 .env 或环境变量读）
 import { loadEnv, requireEnv } from './load-env.mjs';
+import { findExtensionId, openPanelPage, DIST_DIR } from './ext-id.mjs';
 
 loadEnv();
 const API_KEY = requireEnv('DEEPSEEK_API_KEY', 'key 只用于让自动化浏览器能调用模型，不会写进仓库。');
@@ -9,6 +10,7 @@ const API_KEY = requireEnv('DEEPSEEK_API_KEY', 'key 只用于让自动化浏览�
 const PORT = Number(process.argv[2] || 9333);
 const BASE = `http://127.0.0.1:${PORT}`;
 const FIXTURE = 'http://127.0.0.1:8099/dev/fixtures/tab-a.html';
+const DIST = DIST_DIR;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const list = () => fetch(`${BASE}/json/list`).then((r) => r.json());
@@ -55,23 +57,16 @@ const ok = (name, cond, extra) => {
 
 // ── 1. 找到我们的扩展 ──
 console.log('\n[1] 识别扩展');
-const targets = await list();
-const swTargets = targets.filter((t) => t.type === 'service_worker' && /background\.js$/.test(t.url) && t.url.startsWith('chrome-extension://'));
-let extId = null;
-for (const t of swTargets) {
-  const c = cdp(t.webSocketDebuggerUrl);
-  try {
-    await c.open();
-    await c.send('Runtime.enable');
-    const name = await c.evalAsync('return chrome.runtime.getManifest().name;');
-    if (String(name).includes('DeepSeek')) { extId = new URL(t.url).host; c.ws.close(); break; }
-    c.ws.close();
-  } catch { try { c.ws.close(); } catch {} }
-}
-ok('找到扩展 service worker', !!extId, extId);
+const extId = await findExtensionId({ base: BASE, dist: DIST, cdp, list });
+ok('找到扩展', !!extId, extId || '(SW 休眠且 loadUnpacked 失败 —— 检查 Edge 启动参数)');
+if (!extId) process.exit(1);
 
 // ── 2. 打开 fixture 页面（并保持为活动标签）──
 console.log('\n[2] 打开测试页面');
+// 复用 profile 时 Edge 会恢复上次的标签页；旧的 fixture 标签页会让后续 chrome.tabs.query 选错人
+for (const t of (await list()).filter((x) => x.type === 'page' && x.url === FIXTURE)) {
+  await fetch(`${BASE}/json/close/${t.id}`).catch(() => {});
+}
 const fixtureTarget = await newPage(FIXTURE);
 await sleep(1500);
 ok('fixture 页面已打开', !!fixtureTarget);
@@ -85,15 +80,7 @@ ok('初始日志为「暂无」', before.includes('暂无'), before);
 
 // ── 3. 打开侧栏页（作为普通标签页），写入设置 ──
 console.log('\n[3] 打开侧栏页并配置');
-const panelTarget = await newPage(`chrome-extension://${extId}/sidepanel.html`);
-await sleep(1200);
-const panelList = await list();
-const panel = panelList.find((t) => t.url.includes(`${extId}/sidepanel.html`));
-if (!panel) throw new Error('侧栏页 target 未出现');
-const pp = cdp(panel.webSocketDebuggerUrl);
-await pp.open();
-await pp.send('Runtime.enable');
-await sleep(800);
+const { pp } = await openPanelPage({ base: BASE, extId, cdp, list, newPage });
 
 await pp.evalAsync(`
   await chrome.storage.local.set({ settings: { apiKey: ${JSON.stringify(API_KEY)}, model: 'deepseek-flash', mode: 'agent', thinking: false, maxTokens: 4096, permission: 'auto' } });

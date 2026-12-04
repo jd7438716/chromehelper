@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>跨域框架 · localhost</title>
+  <style>
+    body { font: 13px/1.6 -apple-system, "Segoe UI", "PingFang SC", sans-serif; padding: 10px; margin: 0; }
+    button, input { font: inherit; padding: 5px 10px; border-radius: 6px; border: 1px solid #d8d8de; }
+    button { background: #e8590c; color: #fff; border-color: transparent; cursor: pointer; }
+    pre { background: #fff4e6; padding: 6px; border-radius: 6px; margin: 6px 0; white-space: pre-wrap; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <b>跨域框架（localhost:8099）</b>
+  <p>
+    <button id="cross-btn">跨域按钮</button>
+    <input id="cross-inp" placeholder="跨域输入框" />
+    <a id="cross-link" href="#cross">跨域链接</a>
+  </p>
+  <pre id="log">（暂无）</pre>
+  <p style="font-size:12px;color:#888">里面还嵌了一层 127.0.0.1（二级跨域）：</p>
+  <iframe src="http://127.0.0.1:8099/dev/fixtures/frame-inner2.html" width="420" height="150" style="border:1px solid #d8d8de;border-radius:6px"></iframe>
+
+  <script>
+    const log = document.getElementById('log');
+    let n = 0;
+    // 跨域限制：日志写给自己看，同时 postMessage 给父页面，让 E2E 只读顶层页面就能判定
+    const write = (s) => {
+      if (n === 0) log.textContent = '';
+      log.textContent += ++n + '. ' + s + '\n';
+      try { parent.postMessage({ dshFrameLog: s }, '*'); } catch (_) {}
+    };
+    document.getElementById('cross-btn').addEventListener('click', () => write('跨域按钮被点击'));
+    document.getElementById('cross-inp').addEventListener('change', (e) => write('跨域输入框被写入「' + e.target.value + '」'));
+    // 二级框架的日志发到的是本页面（它的 parent），再往上转一层给顶层
+    window.addEventListener('message', (e) => {
+      const d = e.data && e.data.dshFrameLog;
+      if (typeof d === 'string') { write(d); try { parent.postMessage({ dshFrameLog: d }, '*'); } catch (_) {} }
+    });
+  </script>
+</body>
+</html>

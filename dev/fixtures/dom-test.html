@@ -132,6 +132,17 @@
       } catch (e) {
         logs.push('✗ [序列化] 抛异常：' + (e && e.message));
       }
+
+      // ── [7] 宿主逐帧扫描时用的 topOnly：每个 frame 只扫自己，不重复遍历同源 iframe ──
+      try {
+        const a = PAGE.snapshotPage(150, 'full');
+        t('快照返回 ids 数组（宿主据此建立 id→frame 路由）', Array.isArray(a.ids) && a.ids.length === a.count, 'ids=' + (a.ids && a.ids.length) + ' count=' + a.count);
+        const b = PAGE.snapshotPage(150, 'full', { topOnly: true });
+        t('topOnly：不重复扫同源 iframe，但仍统计到它', !String(b.elements || '').includes('iframe-按钮') && b.framesSame >= 1, 'framesSame=' + b.framesSame);
+      } catch (e) {
+        logs.push('✗ topOnly 断言抛异常：' + (e && e.message));
+      }
+
       const bad = logs.filter((l) => l.startsWith('✗')).length;
       document.getElementById('out').textContent = logs.join('\n') + '\n\n结果：' + (logs.length - bad) + ' 通过，' + bad + ' 失败';
     }, 600);
