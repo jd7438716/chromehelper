@@ -3,7 +3,7 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-04（0.8.0：移除 MCP；跨域 iframe / 跨窗口 / 会话导出与用量已落地），扩展版本 `0.8.0`。
+> 最后更新：2026-12-04（0.8.1：移除 MCP；补图标与上架材料；跨域 iframe / 跨窗口 / 会话导出与用量已落地），扩展版本 `0.8.1`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
@@ -73,6 +73,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 | 脚本 | 状态 |
 |---|---|
 | `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `e2e-windows.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
+| `make-icons.py` | 生成 `icons/` 的占位图标（16/32/48/128），有了正式设计直接换 PNG 即可 |
 | `start-edge.ps1` | 起独立 Edge 给 E2E 用（只开调试端口，扩展由脚本装载） |
 | `ext-id.mjs` | 取扩展 id + 确认扩展页真能用（SW 休眠 / 被浏览器阻止都靠它兜底） |
 | `preview.html` + `preview-host.js` | 把侧栏当普通网页跑（stub 掉 `chrome.*`，页面读写是假的），不装扩展就能调 UI |
@@ -287,9 +288,9 @@ taskkill /PID <pid> /T /F
 ## 7. 当前状态快照
 
 ```
-commit      以 git log -1 为准（本轮移除 MCP：lib/、sidepanel.*、docs/ 都动了）
-version     0.8.0
-dist/       16 个文件（MCP 客户端已删除）
+commit      以 git log -1 为准（0.8.1：去掉 MCP、补图标与上架材料）
+version     0.8.1
+dist/       20 个文件，约 147 KB（含 icons/ 四张图）
 测试        19 + 24 + 31 = 74 单测；22 页面断言；27 跨域 frame；17 跨窗口；18 模型 E2E
 ```
 

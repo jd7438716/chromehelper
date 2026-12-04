@@ -6,7 +6,7 @@ import path from 'node:path';
 const root = process.cwd();
 const dist = path.join(root, 'dist');
 
-const COPY = ['manifest.json', 'background.js', 'sidepanel.html', 'sidepanel.css', 'sidepanel.js', 'lib', 'skills'];
+const COPY = ['manifest.json', 'background.js', 'sidepanel.html', 'sidepanel.css', 'sidepanel.js', 'lib', 'skills', 'icons'];
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
@@ -15,11 +15,16 @@ for (const name of COPY) {
   await cp(path.join(root, name), path.join(dist, name), { recursive: true });
 }
 
-// 校验 manifest
+// 校验 manifest 引用的文件都在（漏一个就是装不上的扩展）
 const manifest = JSON.parse(await (await import('node:fs/promises')).readFile(path.join(dist, 'manifest.json'), 'utf8'));
+const iconPaths = [
+  ...Object.values(manifest.icons || {}),
+  ...Object.values((manifest.action && manifest.action.default_icon) || {}),
+];
 const referenced = [
   manifest.background?.service_worker,
   manifest.side_panel?.default_path,
+  ...iconPaths,
 ].filter(Boolean);
 
 let ok = true;
