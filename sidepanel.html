@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DeepSeek 助手</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="modeDot" title="状态"></span>
+      <span class="brand-name">DeepSeek 助手</span>
+      <span class="mode-pill" id="modePill">Agent</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="btnNew" class="icon-btn" title="新对话">＋</button>
+      <button id="btnSessions" class="icon-btn" title="历史对话">☰</button>
+      <button id="btnSkills" class="icon-btn" title="Skills">✦</button>
+      <button id="btnMcp" class="icon-btn" title="MCP 连接器">⛓</button>
+      <button id="btnSettings" class="icon-btn" title="设置">⚙</button>
+    </div>
+  </header>
+
+  <div class="sessions-bar hidden" id="sessionsBar"></div>
+
+  <main id="chat" class="chat" aria-live="polite"></main>
+
+  <footer class="composer">
+    <div class="composer-meta">
+      <div class="status hidden" id="status"></div>
+      <span class="hint" id="hint">Enter 发送 · Shift+Enter 换行</span>
+    </div>
+    <div class="composer-row">
+      <textarea id="input" rows="1" placeholder="问点什么，或让它操作当前页面…"></textarea>
+      <button id="btnSend" class="primary" title="发送">发送</button>
+      <button id="btnStop" class="danger hidden" title="停止">停止</button>
+    </div>
+  </footer>
+
+  <!-- 设置 -->
+  <dialog id="settings" class="settings">
+    <form method="dialog" class="settings-body">
+      <h2>设置</h2>
+      <label class="field">
+        <span>DeepSeek API Key</span>
+        <input type="password" id="cfgKey" placeholder="sk-…（只存在本地浏览器）" autocomplete="off" />
+      </label>
+      <div class="row">
+        <label class="field">
+          <span>模型</span>
+          <select id="cfgModel">
+            <option value="deepseek-flash">deepseek-flash</option>
+            <option value="deepseek-v4-pro">deepseek-v4-pro</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>模式</span>
+          <select id="cfgMode">
+            <option value="agent">Agent（操作页面）</option>
+            <option value="chat">Chat（纯问答+联网）</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label class="field">
+          <span>最大输出 tokens</span>
+          <input type="number" id="cfgMaxTokens" min="256" max="32768" step="256" />
+        </label>
+        <label class="check">
+          <input type="checkbox" id="cfgThinking" />
+          <span>开启深度思考</span>
+        </label>
+      </div>
+
+      <details class="rules">
+        <summary>站点规则（提交类操作是否放行）</summary>
+        <div class="rule-add">
+          <input type="text" id="ruleHost" placeholder="example.com" spellcheck="false" />
+          <select id="ruleLevel">
+            <option value="allow">放行</option>
+            <option value="ask" selected>每次询问</option>
+            <option value="block">禁止</option>
+          </select>
+          <button id="btnRuleAdd" class="ghost" type="button">添加</button>
+        </div>
+        <div id="ruleList" class="rule-list"></div>
+        <p class="note">支付/下单类永远需要确认，密码字段永远拒绝，站点规则改不了这两条。</p>
+      </details>
+
+      <p class="note">Agent 模式下，点击/输入会先读元素元信息；提交类按钮按站点规则弹确认卡片。</p>
+      <div class="settings-actions">
+        <button id="btnDiag" class="ghost" type="button" title="检查权限、页面注入与 MCP 连接">运行诊断</button>
+        <button value="cancel" class="ghost">取消</button>
+        <button id="btnSave" value="save" class="primary">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Skills -->
+  <dialog id="skills" class="settings skills-dlg">
+    <div class="settings-body">
+      <h2>Skills</h2>
+      <p class="note">Skill = 一段带站点知识的操作步骤。系统提示词里只放「名字 + 何时用」，真正执行时模型才去读正文，所以装很多也不会拖慢。</p>
+      <div id="skillList" class="skill-list"></div>
+      <details class="skill-import">
+        <summary>＋ 导入自己写的 skill</summary>
+        <textarea id="skillInput" rows="9" spellcheck="false"
+          placeholder="---
+id: my-skill
+name: 我的站点速查
+description: 一句话说明这个 skill 干什么
+when: 用户问 XX 且当前在 YY 站点
+requires: [browser_snapshot]
+---
+# 步骤
+1. ..."></textarea>
+        <div class="rule-add" style="margin-top:6px">
+          <input type="text" id="skillUrl" placeholder="或从 URL 导入：https://…/skill.md" spellcheck="false" />
+          <button id="btnSkillUrl" class="ghost" type="button">拉取</button>
+        </div>
+        <div class="settings-actions">
+          <button id="btnSkillSave" class="primary" type="button">导入</button>
+        </div>
+      </details>
+      <div class="settings-actions">
+        <button id="btnSkillExport" class="ghost" type="button">导出全部</button>
+        <button id="btnSkillsClose" class="ghost" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MCP -->
+  <dialog id="mcp" class="settings skills-dlg">
+    <div class="settings-body">
+      <h2>MCP 连接器</h2>
+      <p class="note">用 Streamable HTTP 接入外部工具服务器（数据库、日程、内部系统…）。MV3 不能起子进程，所以 stdio 服务器需要先用 mcp-proxy 之类转成 HTTP。</p>
+      <div id="mcpList" class="skill-list"></div>
+      <details class="skill-import" open>
+        <summary>＋ 添加服务器</summary>
+        <label class="field" style="margin-top:6px">
+          <span>名称</span>
+          <input type="text" id="mcpName" placeholder="比如 本地测试" spellcheck="false" />
+        </label>
+        <label class="field">
+          <span>URL</span>
+          <input type="text" id="mcpUrl" placeholder="http://127.0.0.1:8098/mcp" spellcheck="false" />
+        </label>
+        <label class="field">
+          <span>请求头（可选，JSON）</span>
+          <input type="text" id="mcpHeaders" placeholder='{"Authorization":"Bearer xxx"}' spellcheck="false" />
+        </label>
+        <div class="settings-actions">
+          <button id="btnMcpAdd" class="primary" type="button">添加并测试</button>
+        </div>
+      </details>
+      <div class="settings-actions">
+        <button id="btnMcpRefresh" class="ghost" type="button">重新连接</button>
+        <button id="btnMcpClose" class="ghost" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="lib/markdown.js"></script>
+  <script src="lib/skills.js"></script>
+  <script src="lib/compact.js"></script>
+  <script src="lib/page-fns.js"></script>
+  <script src="lib/host-chrome.js"></script>
+  <script src="lib/mcp.js"></script>
+  <script src="lib/deepseek.js"></script>
+  <script src="lib/agent.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
