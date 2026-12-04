@@ -8,6 +8,16 @@
 
 ---
 
+## 接手先看这 5 行
+
+- 当前版本 `0.9.2`，main 与 origin 同步；全部测试**实测绿**：137 单测 / 22 页面断言 / 27+17+23 三套 E2E
+- 想改东西：先读 **第 4 节铁律**（5 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
+- 改完验证：`第 6 节` 三套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
+- 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
+- 明确不做的：上架商店、MCP（0.8.0 已删）
+
+---
+
 ## 0. 一句话
 
 一个 **Chrome MV3 侧边栏 AI 助手**：接 DeepSeek，能读当前页面、点按钮、填表单、切标签页、联网搜索；
@@ -59,12 +69,12 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 | 想改什么 | 去哪 |
 |---|---|
 | 加/改浏览器工具 | `lib/host-chrome.js` → `makeHost()` 里的 `tools` 数组 |
-| 改风险判定 / 审批 | `lib/host-chrome.js` → `classify()`（L15）与 `authorize()`（L303） |
+| 改风险判定 / 审批 | `lib/host-chrome.js` → `classify()`（L15）与 `authorize()`（L521） |
 | 页面侧能力（快照/点击） | `lib/page-fns.js`（注意铁律） |
 | 系统提示词 | `sidepanel.js` → `SYSTEM_AGENT`（L15） |
-| agent 循环 / 工具装配 | `sidepanel.js` → `buildTools()` L119、`runAgent()` L415 |
-| 上下文压缩 | `sidepanel.js` → `maybeCompact()` L388 + `lib/compact.js` |
-| 审批卡片 UI | `sidepanel.js` → `askApproval()` L282 |
+| agent 循环 / 工具装配 | `sidepanel.js` → `buildTools()` L111、`runAgent()` L509 |
+| 上下文压缩 | `sidepanel.js` → `maybeCompact()` L482 + `lib/compact.js` |
+| 审批卡片 UI | `sidepanel.js` → `askApproval()` L376 |
 | 跨域 frame 路由 | `lib/host-chrome.js` → `frameMap` / `frameOfElement()` / `rememberFrames()`（见 4.6） |
 | 会话导出 / 搜索 / 用量 | `lib/session-tools.js`（纯逻辑）+ `sidepanel.js` 的「会话列表」段 |
 
@@ -160,6 +170,11 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
   即 `target: { tabId, frameIds: [frameId] }`
 - **新增任何「按 id 操作元素」的工具，都必须复用这条路由**，否则跨域元素会报"不在当前快照里"
 - 路由表在 `switch_tab` / `open_tab` / `close_tab(目标)` / `navigate` 时清空（frameId 会变）
+- **frame 重载自愈**：iframe 自己刷新后 frameId 会变，旧映射直接打过去就是 `No frame with id N in tab …`。
+  现在 `callElement(fn, id, args, tabId)` 统一走这条：先按表打，报错像"frame 不存在"时
+  `relinkFrame()` 重新逐帧扫一遍把 id 找回来再试一次（只在出错时触发，正常路径零开销）
+- `authorize()` 读不到元信息时，**把底层真实原因写进 note**（以前被 `catch` 吞成"无法读取元素信息"，
+  排查时看不出是 frame 没了还是 id 过期）
 
 顺带一条实测事实：在隔离世界里 `dispatchEvent` 出来的点击，**页面自己的监听器会收到**
 （跨域 frame 也一样），所以 `getBoundingClientRect` 不跨 frame 这件事不影响我们 ——
@@ -181,7 +196,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
    子帧元素行加 `[frame#N]` 前缀，头部给 `[frame#N] host（跨域/同源）` 索引
 4. 任一子帧首次快照返回全量时，整体退回全量（避免增量/全量混在一张快照里）
 5. 测试：`dev/fixtures/frames.html`（127.0.0.1 主页面 + `localhost` 跨域 + 二级跨域 + sandbox 框架）、
-   `dev/e2e-frames.mjs` 27 项断言（不调模型、免费），dom-test 增了 `ids` 与 `topOnly` 两条
+   `dev/e2e-frames.mjs` 29 项断言（不调模型、免费），dom-test 增了 `ids` 与 `topOnly` 两条
 
 ### ✅ 已完成（0.5.0，原 P1）· 跨窗口
 
@@ -209,7 +224,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
   「本会话 ↑x ↓y · 累计 ↑a ↓b」，**填了单价才显示「约 ¥…」**（设置里两个可留空的 ¥/百万 tokens 字段）
   —— 没填就不估算，绝不编一个假价格
 - 验证：`dev/test-sessions.mjs` 31 项；`dev/e2e-edge.mjs` 加 5 项（底部 token 行、搜索过滤、
-  导出内容、导出反馈、填单价才出费用）→ 共 18 项
+  导出内容、导出反馈、填单价才出费用）→ 当时 18 项（后扩到 23）
 
 ### ✅ 已完成（0.9.0）· 消息级操作 / 重命名 / 核心单测
 
@@ -223,6 +238,18 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
   动作分级、三档权限 × 站点规则组合、`{__err}` 还原、跨 frame 路由、快照合并与跳过计数
 - E2E：`e2e-edge` 23 项（+5：复制按钮、编辑重发确认、取消不删、重命名落库）；
   顺手修了「复用 profile 时上一轮失败的会话留在 messages 里导致假失败」——现在 E2E 会先清空 sessions
+
+### ⬜ 未完成（按价值排序；都不是"坏掉"，是还没做）
+
+1. **真实站点实测**（最该做）：超复杂 DOM、广告/支付 SDK 层层嵌套、需要登录态的站点 —— 测试页覆盖不到，
+   只能真人上手。发现的问题按第 8 节约定给可验证判据、补成 fixture。
+2. **CI**：137 单测 + 3 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
+   E2E 需要 Edge + `DEEPSEEK_API_KEY`，要么只本地跑，要么自托管 runner。
+3. **标签页分组（tab groups）**：未做，需加 `tabGroups` 权限（属于新能力，不是修 bug）。
+4. **全局快捷键**：`manifest` 没有 `commands` 字段，现在只能点工具栏图标开侧栏。
+5. **E2E 只抓未捕获异常，不抓 `console.error`**：有些失败只打到 console.error，看不见。
+6. **16px 图标偏糊**：32/48/128 已可接受；16px 可以单独画一版 3 叶简化图（按尺寸分别出图，不影响大图）。
+   候选：会话列表按时间分组/置顶、成本按模型分档估算、Skill 更新提示。
 
 ### P1 · 明确不做
 
@@ -282,9 +309,9 @@ node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh
 
 # c. 跑三套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
-node dev/e2e-frames.mjs 9333     # 跨域 iframe，27 项，不调模型（免费）
+node dev/e2e-frames.mjs 9333     # 跨域 iframe，29 项，不调模型（免费）
 node dev/e2e-windows.mjs 9333    # 跨窗口，17 项，不调模型（免费）
-node dev/e2e-edge.mjs 9333       # 模型端到端，18 项，key 从 .env 读
+node dev/e2e-edge.mjs 9333       # 模型端到端，23 项，key 从 .env 读
 
 # d. 收尾
 taskkill /PID <pid> /T /F
@@ -310,8 +337,8 @@ taskkill /PID <pid> /T /F
 ```
 commit      以 git log -1 为准（0.9.2：双色风车图标 + 消息操作/重命名 + agent/host 单测）
 version     0.9.2
-dist/       20 个文件，约 138 KB（含 icons/ 四张图）
-测试        19 + 24 + 31 + 28 + 35 = 137 单测；22 页面断言；27 跨域 frame；17 跨窗口；23 模型 E2E
+dist/       20 个文件，约 143 KB（含 icons/ 四张图）
+测试        19 + 24 + 31 + 28 + 35 = 137 单测；22 页面断言；29 跨域 frame；17 跨窗口；23 模型 E2E
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。

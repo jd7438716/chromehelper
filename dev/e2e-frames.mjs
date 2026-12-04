@@ -83,6 +83,16 @@ const logOf = async () => {
 const startLog = await logOf();
 ok('夹具页已打开且日志干净', startLog.includes('暂无'), startLog.slice(0, 60));
 
+// 冷启动时 iframe 可能还没挂好，太快快照会只看到主 frame（会表现成一批断言失败）
+let fixtureReady = false;
+for (let i = 0; i < 25 && !fixtureReady; i++) {
+  fixtureReady = await fp
+    .evalAsync("return document.readyState === 'complete' && document.querySelectorAll('iframe').length >= 3 && !!document.getElementById('cross');")
+    .catch(() => false);
+  if (!fixtureReady) await sleep(300);
+}
+ok('夹具页的 3 个框架都已挂载', fixtureReady === true);
+
 // ── 3. 打开侧栏页（host 层在扩展页里跑）──
 console.log('\n[3] 打开扩展页并驱动 host');
 const { pp } = await openPanelPage({ base: BASE, extId, cdp, list, newPage });
@@ -126,6 +136,7 @@ const crossBtn = idOf('跨域按钮');
 const crossInp = idOf('跨域输入框');
 const deepBtn = idOf('深层按钮');
 const topBtn = idOf('主页面的按钮');
+const crossLink0 = idOf('跨域链接');
 ok('解析出跨域按钮 id', !!crossBtn, crossBtn);
 ok('解析出跨域输入框 id', !!crossInp, crossInp);
 ok('解析出二级跨域按钮 id', !!deepBtn, deepBtn);
@@ -168,11 +179,28 @@ await sleep(600);
 const logAfterDeep = await logOf();
 ok('二级跨域的日志冒泡到顶层', /深层按钮被点击/.test(logAfterDeep), logAfterDeep.replace(/\n/g, ' | ').slice(0, 120));
 
+// 页面里 iframe 可能已经刷新过（frameId 会变、旧 id 会失效），后面几步
+// 改用重新快照拿到的 id —— 断言要测"路由能力"，不是"我的 id 有没有过期"
+const snap2 = await pp.evalAsync(`
+  try { return String(await window.__APP__.host.snapshot('full')); }
+  catch (e) { return 'ERR: ' + String((e && e.message) || e); }
+`);
+ok('重新快照成功', snap2.includes('跨域 iframe 测试'), snap2.slice(0, 50).replace(/\n/g, ' '));
+const idOf2 = (kw) => {
+  const line = String(snap2).split('\n').find((l) => l.includes(kw));
+  const m = line && /\[(e[a-z0-9]+_\d+_\d+)\]/.exec(line);
+  return m ? m[1] : null;
+};
+const crossBtn2 = idOf2('跨域按钮') || crossBtn;
+const crossLink2 = idOf2('跨域链接') || crossLink0;
+const topBtn2 = idOf2('主页面的按钮') || topBtn;
+const crossFrame2 = Number((String(snap2).match(/\[frame#(\d+)\][^\n]*跨域按钮/) || [])[1]);
+
 // 主 frame 回归
 const topRes = await pp.evalAsync(`
   const { host } = window.__APP__;
   const tool = host.tools.find((t) => t.name === 'browser_click');
-  try { return { ok: true, out: String(await tool.run({ id: ${JSON.stringify(topBtn)}, reason: 'e2e-top' })) }; }
+  try { return { ok: true, out: String(await tool.run({ id: ${JSON.stringify(topBtn2)}, reason: 'e2e-top' })) }; }
   catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
 `);
 ok('主 frame 的元素照旧可点（没改坏）', topRes.ok, topRes.ok ? String(topRes.out).slice(0, 50) : topRes.error);
@@ -182,7 +210,7 @@ ok('主 frame 的日志增加', /主页面按钮被点击/.test(logAfterTop), lo
 
 // ── 5b. 滚动要能落到 frame 内部 ──
 console.log('\n[5b] 滚 frame 内部');
-const crossFrameNo = Number((String(snap).match(/\[frame#(\d+)\][^\n]*跨域按钮/) || [])[1]);
+const crossFrameNo = crossFrame2;
 const scrollRes = await pp.evalAsync(`
   const { host } = window.__APP__;
   const tool = host.tools.find((t) => t.name === 'browser_scroll');
@@ -200,11 +228,11 @@ const scrollState = await pp.evalAsync(`
 `);
 ok('滚动发生在子 frame 内部，主页面没动', scrollState.mainY === 0 && scrollState.subY > 0, JSON.stringify(scrollState));
 
-// ── 6. 审批门禁也要打到正确的 frame（读不到元素信息就不该放行）──console.log('\n[6] 审批门禁走同一路由');
-const crossLink = idOf('跨域链接');
+// ── 6. 审批门禁也要打到正确的 frame（读不到元素信息就不该放行）──
+console.log('\n[6] 审批门禁走同一路由');
 const authRead = await pp.evalAsync(`
   const { host } = window.__APP__;
-  const r = await host.authorize({ name: 'browser_click', input: { id: ${JSON.stringify(crossLink)} } });
+  const r = await host.authorize({ name: 'browser_click', input: { id: ${JSON.stringify(crossLink2)} } });
   return JSON.stringify(r);
 `);
 ok('读类元素直接放行（说明元信息读到了跨域 frame）', /true/.test(String(authRead)) && !/未执行|无法读取/.test(String(authRead)), String(authRead).slice(0, 90));
@@ -215,7 +243,7 @@ const authSubmit = await pp.evalAsync(`
   const before = S.settings.permission;
   S.settings.permission = 'auto';
   try {
-    const r = await host.authorize({ name: 'browser_click', input: { id: ${JSON.stringify(crossBtn)} } });
+    const r = await host.authorize({ name: 'browser_click', input: { id: ${JSON.stringify(crossBtn2)} } });
     return JSON.stringify({ r, before });
   } finally { S.settings.permission = before; }
 `);

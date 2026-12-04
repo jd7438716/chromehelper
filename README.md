@@ -204,7 +204,7 @@ Chrome 158 移除 `--load-extension` 之后，真扩展只能这么验：**独�
 ```powershell
 node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh     # 打印 pid 与调试端口（默认 9333）
-node dev/e2e-frames.mjs 9333                   # 跨域 iframe：27 项，不调模型、免费
+node dev/e2e-frames.mjs 9333                   # 跨域 iframe：29 项，不调模型、免费
 node dev/e2e-windows.mjs 9333                  # 跨窗口：17 项，不调模型、免费
 node dev/e2e-edge.mjs 9333                     # 模型端到端：23 项，真实调 DeepSeek
 taskkill /PID <pid> /T /F                      # 用完关掉
@@ -222,7 +222,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
-- 增量快照、上下文压缩、DOM 穿透（22 项）、跨域 iframe（27 项）、跨窗口（17 项）、跨标签四个工具
+- 增量快照、上下文压缩、DOM 穿透（22 项）、跨域 iframe（29 项）、跨窗口（17 项）、跨标签四个工具
 - 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 23/23、**137 项单测**全通过
 - `chrome --pack-extension` 打包成功
 
