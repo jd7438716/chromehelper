@@ -167,7 +167,56 @@ def _flatpin(size):
     return img
 
 
-VARIANTS.update({"flatbubble": _flatbubble, "flatpin": _flatpin})
+def _flatpin2(size):
+    """双色风车 + 把手：蓝底 + 纯白四片弧叶（螺旋拖尾，看得出在转）+ 白色木棍（带圆头）。"""
+    import math
+
+    s = size
+    small = s <= 32
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, s - 1, s - 1), radius=round(s * 0.23), fill=BLUE)
+
+    cx, cy = s * 0.50, s * 0.35
+    R = s * (0.30 if small else 0.275)
+    span = 66  # 每片叶的角度宽度，留 24° 缝
+
+    def pt(r, deg):
+        a = math.radians(deg)
+        return (cx + r * math.cos(a), cy + r * math.sin(a))
+
+    # 先画把手：杆在轮子后面，从轮子下沿露出来（不是从圆心穿下去，否则像根茎）
+    stick_w = max(2, round(s * (0.085 if small else 0.065)))
+    knob = max(2, round(s * (0.085 if small else 0.07)))
+    top = cy + R * 0.45
+    bottom = round(s * 0.85)
+    half = stick_w / 2
+    d.rectangle((cx - half, top, cx + half, bottom), fill=WHITE2)
+    d.ellipse((cx - knob, bottom - knob, cx + knob, bottom + knob), fill=WHITE2)
+
+    for k in range(4):
+        if small:
+            # 小图标用实心扇叶：看得清四片就行，螺旋在 16px 下只会糊成一片
+            d.pieslice((cx - R, cy - R, cx + R, cy + R), start=90 * k + 46, end=90 * k + 46 + 58, fill=WHITE2)
+            continue
+        a1, a2 = 90 * k + 53, 90 * k + 53 + span
+        outer = [pt(R, a1 + (a2 - a1) * i / 10) for i in range(11)]
+        # 内缘螺旋：从窄处（0.30R）一路放宽到外缘（0.95R），形成拖尾
+        inner = []
+        for i in range(11):
+            t = 1 - i / 10
+            rr = R * (0.30 + 0.65 * (1 - t) ** 0.75)
+            inner.append(pt(rr, a1 + (a2 - a1) * t))
+        d.polygon(outer + inner, fill=WHITE2)
+
+    # 轴心白点，把四片叶收在一起
+    hub = max(1, round(s * (0.07 if small else 0.05)))
+    d.ellipse((cx - hub, cy - hub, cx + hub, cy + hub), fill=WHITE2)
+
+    return img
+
+
+VARIANTS.update({"flatbubble": _flatbubble, "flatpin": _flatpin, "flatpin2": _flatpin2})
 
 
 def render(variant, out_dir, sizes):
@@ -184,7 +233,7 @@ def render(variant, out_dir, sizes):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--variant", choices=sorted(VARIANTS), default="flatbubble")
+    ap.add_argument("--variant", choices=sorted(VARIANTS), default="flatpin2")
     ap.add_argument("--out", default=os.path.join(ROOT, "icons"))
     ap.add_argument("--preview", default="", help="额外输出一张放大预览拼图")
     ap.add_argument("--sizes", default="16,32,48,128")
