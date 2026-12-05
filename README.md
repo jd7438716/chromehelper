@@ -53,6 +53,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | **多标签** | 列 / 切 / 开（可后台）/ 关。操作目标是显式状态，**不跟着浏览器焦点跑** |
 | **跨域 iframe** | 逐帧扫描主 frame 与所有子 frame（含跨域、含嵌套两级以上）；点的时候按 id→frame 路由到元素所在的 frame |
 | **联网** | `web_search` / `read_url` 调 DeepSeek REST 搜索与抓取 |
+| **视频转笔记** | YouTube **有字幕**的视频 → Obsidian 风格 `.md`（frontmatter + 逐段时间戳链接）；字幕走页面注入取（扩展 origin 发 player 请求会被 YouTube 403），无字幕的视频明确报错、不编造 |
 | **长对话** | 超预算自动把老轮次压成工作记录，会话不会撑爆 |
 | **会话** | 历史对话可搜索（标题+正文）、导出 Markdown、双击改名；底部常驻累计 token（填了单价才估算费用） |
 | **消息级操作** | 每条消息可复制；用户消息可「编辑重发」（先确认）；出错时提示条上带「重试」 |
@@ -84,7 +85,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 
 | 模式 | 工具集 | 联网方式 | 费用 |
 |---|---|---|---|
-| **Agent** | 9 个浏览器工具 + `web_search` / `read_url` / `load_skill` | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
+| **Agent** | 15 个浏览器工具 + 视频字幕（`video_transcript` / `video_note`）+ `web_search` / `read_url` / `load_skill` | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
 | **Chat** | 只有服务端工具 `deepseek_web_search` / `deepseek_read_url` | 模型在服务端搜索 | **免服务费**，只算 token |
 
 两种模式**硬隔离，不能混用**。这是实测结论，和文档里"可以混用"不一致：Chat Completions 里混装服务端搜索 + 自定义工具会**静默丢弃**服务端搜索；Anthropic 端点上虽然返回 200，但一旦本轮触发深度搜索，模型视野被子搜索工具占据、自定义工具被遮蔽。
@@ -96,6 +97,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 ```
 sidepanel.html / .css / .js   侧栏 UI + agent 运行时（会话、流式、工具卡、审批卡）
 ├─ lib/host-chrome.js         浏览器工具、站点规则、动作分级、跨 frame 路由
+├─ lib/video.js               YouTube 字幕解析 / 语言选择 / 笔记组装（纯函数，可单测）
 ├─ lib/agent.js               与宿主无关的 tool-use 循环（最多 12 步）
 ├─ lib/deepseek.js            DeepSeek 客户端 + 流式解析 + REST 搜索/抓取
 ├─ lib/compact.js             上下文压缩（切点规划 + 摘要请求）
@@ -127,6 +129,8 @@ docs/                         开发环境说明、交接文档
 | `browser_list_tabs` | 列出**所有窗口**的标签页，标出「当前聚焦」「操作目标在这个窗口」 |
 | `browser_switch_tab` | 切换目标（id 或 序号+`windowId`，可跨窗口），`focus:false` 后台接管 |
 | `browser_open_tab` / `browser_close_tab` | 新开（可后台、可指定窗口）/ 关闭标签页 |
+| `video_transcript` | YouTube 字幕（带时间戳，`offset`/`limit` 翻页）；**只支持有字幕的视频**，不下载不转写 |
+| `video_note` | 把字幕整理成 Obsidian 风格 `.md`（frontmatter + 逐段时间戳链接 + 描述）并下载 |
 | `web_search` / `read_url` | REST 搜索 / 抓取（结果含 `authority`、`rerank_score`） |
 | `load_skill` | 取 Skill 正文（渐进式披露） |
 
@@ -163,7 +167,7 @@ requires: [browser_snapshot, web_search]
 
 **渐进式披露**：system prompt 里只放「id + 名字 + 描述 + 何时用」，正文靠 `load_skill` 按需取 —— 装 40 个 skill 的开销约 40 行文本。
 
-添加方式：侧栏 **✦** → 粘贴导入（立即生效）、从 URL 拉取，或「导出全部」把自定义 skill 拼成一个文件分享。内置示例：`news-digest`、`jd-price-compare`、`github-repo-eval`（开源仓库尽调：能不能用 / 能不能引依赖）。
+添加方式：侧栏 **✦** → 粘贴导入（立即生效）、从 URL 拉取，或「导出全部」把自定义 skill 拼成一个文件分享。内置示例：`news-digest`、`jd-price-compare`、`github-repo-eval`（开源仓库尽调：能不能用 / 能不能引依赖）、`youtube-to-markdown`（YouTube 有字幕的视频 → Markdown 笔记）。
 
 ### ② 工具源码
 
@@ -195,10 +199,11 @@ requires: [browser_snapshot, web_search]
 node dev/build.mjs           # 产出 dist/（只复制扩展真正需要的文件）
 node dev/serve.mjs           # preview 服务器（8099）
 node dev/test-compact.mjs    # 上下文压缩切点与摘要请求（19 项）
-node dev/test-skills.mjs     # Skill 解析 / 合并 / 索引（24 项）
+node dev/test-skills.mjs     # Skill 解析 / 合并 / 索引（26 项）
 node dev/test-sessions.mjs   # 会话导出 / 搜索 / 用量与费用估算（31 项）
 node dev/test-agent.mjs      # agent 循环：工具配对、审批、异常、步数上限（28 项）
-node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区（78 项）
+node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区（79 项）
+node dev/test-video.mjs      # YouTube 字幕：URL 识别 / XML 解析 / 语言选择 / 笔记组装（105 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 ```
 
@@ -213,6 +218,7 @@ node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh     # 打印 pid 与调试端口（默认 9333）
 node dev/e2e-frames.mjs 9333                   # 跨域 iframe：33 项，不调模型、免费
 node dev/e2e-windows.mjs 9333                  # 跨窗口：17 项，不调模型、免费
+node dev/e2e-video.mjs 9333                    # YouTube 字幕 → 笔记：27 项，不调模型、免费
 node dev/e2e-edge.mjs 9333                     # 模型端到端：40 项，真实调 DeepSeek
 taskkill /PID <pid> /T /F                      # 用完关掉
 ```
@@ -230,7 +236,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、**180 项单测**全通过
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27、**288 项单测**全通过
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**

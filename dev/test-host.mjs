@@ -420,7 +420,11 @@ console.log('\n[4d] 悬停 / 鼠标手势 / 键盘 / 选区');
   const byName = (n) => host.tools.find((t) => t.name === n);
   ok('新增 browser_hover / browser_mouse / browser_press_key / browser_select_text',
     !!byName('browser_hover') && !!byName('browser_mouse') && !!byName('browser_press_key') && !!byName('browser_select_text'));
-  ok('工具总数 15（11 旧 + 4 新）', host.tools.length === 15, 'tools=' + host.tools.length);
+  ok('工具总数 17（11 旧 + 4 手势 + 2 视频）', host.tools.length === 17, 'tools=' + host.tools.length);
+  ok('新增 video_transcript / video_note，且都要求 url',
+    !!byName('video_transcript') && !!byName('video_note')
+    && byName('video_transcript').input_schema.required.includes('url')
+    && byName('video_note').input_schema.required.includes('url'));
 
   state.calls.length = 0;
   const hov = String(await byName('browser_hover').run({ id: 'e12_1_1' }));

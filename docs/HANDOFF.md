@@ -10,9 +10,9 @@
 
 ## 接手先看这 5 行
 
-- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：180 单测 / 57 页面断言 / 33+17+40 三套 E2E
-- 想改东西：先读 **第 4 节铁律**（5 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
-- 改完验证：`第 6 节` 三套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
+- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：288 单测 / 57 页面断言 / 33+17+27+40 四套 E2E
+- 想改东西：先读 **第 4 节铁律**（6 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
+- 改完验证：`第 6 节` 四套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
 - 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
 - 明确不做的：上架商店、MCP（0.8.0 已删）
 
@@ -38,12 +38,13 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（纯逻辑五套，全部应绿：19 + 24 + 31 + 28 + 78 = 180）
+# 4. 验证没坏（纯逻辑六套，全部应绿：19 + 26 + 31 + 28 + 79 + 105 = 288）
 node dev/test-compact.mjs    # 19
-node dev/test-skills.mjs     # 24
+node dev/test-skills.mjs     # 26
 node dev/test-sessions.mjs   # 31
 node dev/test-agent.mjs      # 28
-node dev/test-host.mjs       # 78
+node dev/test-host.mjs       # 79
+node dev/test-video.mjs      # 105（YouTube 字幕解析 / 语言选择 / 笔记组装）
 ```
 
 真浏览器端到端见第 6 节（需要额外起 Edge 实例）。
@@ -55,9 +56,11 @@ node dev/test-host.mjs       # 78
 ```
 sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里，不用 Service Worker）
   ├─ lib/host-chrome.js   浏览器工具 + 站点规则 + 动作分级（makeHost / authorize / classify）
+  ├─ lib/video.js         YouTube 字幕：URL 识别 / timedtext 解析 / 语言选择 / 笔记组装（纯函数，可单测）
   ├─ lib/page-fns.js      注入页面执行的函数（snapshotPage / elementMeta / clickElement /
   │                       doubleClickElement / typeIntoElement / dragElement / mouseGestureElement /
-  │                       pressKeyOnElement / selectTextInElement / scrollPage）
+  │                       pressKeyOnElement / selectTextInElement / scrollPage /
+  │                       youtubePlayer / youtubeCaptionText）
   │                       —— 必须自包含，见第 4 节铁律
   ├─ lib/agent.js         agent 循环（宿主无关，工具/审批/事件全注入）
   ├─ lib/deepseek.js      DeepSeek 客户端（Anthropic 端点流式 + REST 搜索/抓取）
@@ -99,9 +102,10 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 ## 3. 已实现且已验证的能力
 
 - **Agent 模式**：15 个浏览器工具（snapshot/click/double_click/hover/mouse/drag/type/press_key/select_text/
-  scroll/list_tabs/switch_tab/open_tab/close_tab/navigate）+ `web_search` / `read_url` / `load_skill`
+  scroll/list_tabs/switch_tab/open_tab/close_tab/navigate）+ `video_transcript` / `video_note`（YouTube 字幕）
+  + `web_search` / `read_url` / `load_skill`
 - **Chat 模式**：服务端联网搜索（`deepseek_web_search`，**免服务费**）
-- **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 2 个
+- **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 4 个（含 `youtube-to-markdown`）
 - **上下文压缩**：超 24k token 把旧轮次压成摘要注入 system
 - **会话**：导出 Markdown（单个/全部）、关键词搜索（标题+正文）、累计 token 与可选费用估算（0.7.0）
 - **消息级操作**（0.9.0）：每条消息可复制；用户消息可「编辑重发」（先确认，删掉其后内容并把文本放回输入框）；
@@ -198,6 +202,33 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 （跨域 frame 也一样），所以 `getBoundingClientRect` 不跨 frame 这件事不影响我们 ——
 我们从来不在父页面算坐标，而是直接在元素所在 frame 里派发事件。
 
+### 4.7 YouTube 字幕必须走「页面注入」：扩展 origin 会被 403
+
+`video_transcript` / `video_note` 取字幕的链路不是随手写的 fetch，实测矩阵（同机同视频）：
+
+| 从哪里发 | `POST /youtubei/v1/player` | `GET timedtext`（ANDROID 签名 URL） |
+|---|---|---|
+| 扩展页 origin（`chrome-extension://…`） | **403**（1103 字节 `Sorry…` 页） | 200 |
+| `https://www.youtube.com` 页面 origin | **200** | 200 |
+
+- **跟 cookie 无关**：`credentials: omit` / `include` 结果一样；"用户登录了就能过"是错的。
+- **跟请求头/UA 无关**：伪装 Android 头、`text/plain` 免预检，照样 403。**只有 origin 是变量。**
+- watch 页 HTML 里 WEB 客户端的 `baseUrl`，**两个 origin 都是「200 空 body」**（需要 PO token）——
+  "从 HTML 正则抠 captionTracks" 这条老路已死，网上很多教程还停在这里。
+- 能用的组合：**页面 origin 发 POST**（`clientName: ANDROID` / `clientVersion: 20.10.38`，不要 pot）
+  → 拿 `baseUrl` → 正文回扩展侧 fetch（扩展 origin 取正文是通的）。
+  入口在 `lib/page-fns.js` 的 `youtubePlayer()` / `youtubeCaptionText()`，宿主侧是
+  `host-chrome.js` 的 `captureCaptions()` / `pickYouTubeTab()`（优先复用用户已开的 youtube tab，
+  没有才后台开一个、用完 `chrome.tabs.remove` 关掉）。
+- **原语言轨道**看 `audioTracks[defaultAudioTrackIndex].defaultCaptionTrackIndex`（顶层没有这个字段）。
+  ANDROID 客户端把机翻轨排在 `captionTracks` 前面，不拿这个下标就会默认选中机翻中文轨。
+- timedtext 是**双重转义**：`>>` 存成 `&amp;gt;&amp;gt;`。要解两层才和浏览器转录面板一致
+  （`lib/video.js` 的 `parseTimedtext` 解两次，`dev/test-video.mjs` 锁住了这条）。
+- **别图省事改扩展侧直连**：那会静默拿到 403 页，表现成"这个视频没有字幕"，排查极难。
+  同理，失败必须按 `无字幕轨道 / 登录限制 / 接口 403 / 空 body` 分开报，见 `captureCaptions()`。
+- 已知覆盖边界：**只有有字幕的视频**。无字幕的要本地 Whisper 转写（原 skill 的 `fetch_media.py`），
+  扩展里跑不了 ffmpeg/whisper；本机实测 yt-dlp 下载 YouTube 还会撞机器人验证。
+
 ---
 
 ## 5. 待办（按价值排序）
@@ -284,7 +315,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - **路由**：新增 `callElements()`，两个 id 必须在同一个 frame；跨 frame 在注入前直接报错
 - **验证**：dom-test 57 项（双击 detail 序列、拖拽 down/move/up、修饰键、悬停、右键 contextmenu、
   中键 auxclick、长按间隔、轨迹移动数、滚轮 delta 与容器滚动、键盘修饰键、三种选区、`{__err}`、序列化执行）；
-  `test-host.mjs` 78 项（同 frame 路由、跨 frame 拒绝、长按 down→up、键名归一化、工具数 15）；
+  `test-host.mjs` 79 项（同 frame 路由、跨 frame 拒绝、长按 down→up、键名归一化、工具数 17）；
   `e2e-edge` 第 10/11 节 15 项用真 Edge 直接驱动 host（不调模型，页面日志为证）
 - **已知边界**：原生 HTML5 `draggable` / `dragstart` / `drop`（图片、文件拖放）由浏览器原生拖拽机制接管，
   合成事件触发不了；依赖 `setPointerCapture` 的库可能拖不动；跨 iframe 拖拽不支持；原生右键菜单、
@@ -294,7 +325,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 1. **真实站点实测**（最该做）：超复杂 DOM、广告/支付 SDK 层层嵌套、需要登录态的站点 —— 测试页覆盖不到，
    只能真人上手。发现的问题按第 8 节约定给可验证判据、补成 fixture。
-2. **CI**：180 单测 + 3 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
+2. **CI**：288 单测 + 4 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
    E2E 需要 Edge + `DEEPSEEK_API_KEY`，要么只本地跑，要么自托管 runner。
 3. **标签页分组（tab groups）**：未做，需加 `tabGroups` 权限（属于新能力，不是修 bug）。
 4. **全局快捷键**：`manifest` 没有 `commands` 字段，现在只能点工具栏图标开侧栏。
@@ -333,7 +364,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 三层测试直接 `import` 仓库里的源码，**完全不读 `dist/`** —— 所以测试全绿也证明不了
 浏览器里跑的是新代码。反过来，改了源码忘了重载，现象就是「一点效果都没有」。
-（运行时报错也只有侧栏页自己的控制台看得到 —— 三套 E2E 现在都会断言「没有未捕获异常」，但仍不抓 console.error。）
+（运行时报错也只有侧栏页自己的控制台看得到 —— 四套 E2E 现在都会断言「没有未捕获异常」，但仍不抓 console.error。）
 
 ### 6.1 纯逻辑（秒级，改完先跑这个）
 
@@ -367,9 +398,10 @@ node dev/serve.mjs
 node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh
 
-# c. 跑三套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
+# c. 跑四套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
 node dev/e2e-frames.mjs 9333     # 跨域 iframe，33 项，不调模型（免费）
 node dev/e2e-windows.mjs 9333    # 跨窗口，17 项，不调模型（免费）
+node dev/e2e-video.mjs 9333      # YouTube 字幕 → 笔记，27 项，不调模型（免费，真打 YouTube）
 node dev/e2e-edge.mjs 9333       # 模型端到端 + 双击/手势直驱，40 项，key 从 .env 读
 
 # d. 收尾
@@ -382,8 +414,10 @@ taskkill /PID <pid> /T /F
 不调模型、不花钱。`e2e-frames` 的判据同样来自页面：跨域 frame 里的操作会 `postMessage` 冒泡到顶层日志。
 
 > **跑出来一堆「在别的页面上」的失败？** 先看 `[3]` 那步有没有把夹具钉成操作目标。
-> Edge 首次运行/同步会在后台弹标签页并激活，把 `currentTabId` 抢走；三套脚本现在都显式调用
-> `browser_switch_tab({tabId, focus:true})` 钉住目标，`e2e-frames` 还会先清掉不属于夹具/扩展的标签页。
+> Edge 首次运行/同步会在后台弹标签页并激活，把 `currentTabId` 抢走；`e2e-edge` / `e2e-frames` /
+> `e2e-windows` 都显式调用 `browser_switch_tab({tabId, focus:true})` 钉住目标，
+> `e2e-frames` 还会先清掉不属于夹具/扩展的标签页。
+> （`e2e-video` 不依赖操作目标，它自己开后台 youtube 标签页并注入。）
 > 清理顺序必须是「先开夹具，再关别的标签页」—— 关掉最后一个标签页会让整个 Edge 退出。
 
 > **不要再用 `--load-extension`**：Chrome 158 已移除；Edge 158 上名义可用，但复用 profile 时
@@ -403,8 +437,8 @@ taskkill /PID <pid> /T /F
 ```
 commit      以 git log -1 为准（0.9.4：失效 id 语义 + 页面手势 + E2E 冷启动去抖）
 version     0.9.4
-dist/       20 个文件，约 188 KB（含 icons/ 四张图）
-测试        19 + 24 + 31 + 28 + 78 = 180 单测；57 页面断言；33 跨域 frame；17 跨窗口；40 模型 E2E
+dist/       23 个文件，约 221 KB（含 icons/ 四张图）
+测试        19 + 26 + 31 + 28 + 79 + 105 = 288 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。
