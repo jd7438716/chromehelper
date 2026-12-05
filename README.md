@@ -163,7 +163,7 @@ requires: [browser_snapshot, web_search]
 
 **渐进式披露**：system prompt 里只放「id + 名字 + 描述 + 何时用」，正文靠 `load_skill` 按需取 —— 装 40 个 skill 的开销约 40 行文本。
 
-添加方式：侧栏 **✦** → 粘贴导入（立即生效）、从 URL 拉取，或「导出全部」把自定义 skill 拼成一个文件分享。内置示例：`news-digest`、`jd-price-compare`。
+添加方式：侧栏 **✦** → 粘贴导入（立即生效）、从 URL 拉取，或「导出全部」把自定义 skill 拼成一个文件分享。内置示例：`news-digest`、`jd-price-compare`、`github-repo-eval`（开源仓库尽调：能不能用 / 能不能引依赖）。
 
 ### ② 工具源码
 
