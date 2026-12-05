@@ -102,14 +102,18 @@ await pp.evalAsync(`
   return true;
 `);
 
-// 关键：让 fixture 成为「浏览器活动标签」，模拟真实场景里用户在页面上、helper 在侧栏
+// 关键：让 fixture 成为「浏览器活动标签」，模拟真实场景里用户在页面上、helper 在侧栏。
+// 同时显式钉住操作目标 —— Edge 首次运行/同步会在后台弹标签页并激活，只设 active 会被抢走，
+// 表现成 agent 跑到别的页面上操作、后面一串断言假失败。
 const tabInfo = await pp.evalAsync(`
   const [t] = await chrome.tabs.query({ url: ${JSON.stringify(FIXTURE)} });
   if (!t) return { ok: false };
   await chrome.tabs.update(t.id, { active: true });
+  const sw = window.__APP__.host.tools.find((x) => x.name === 'browser_switch_tab');
+  await sw.run({ tabId: t.id, focus: true });
   return { ok: true, id: t.id, url: t.url };
 `);
-ok('已把 fixture 设为活动标签', tabInfo.ok, JSON.stringify(tabInfo));
+ok('已把 fixture 设为活动标签并钉住操作目标', tabInfo.ok, JSON.stringify(tabInfo));
 
 // ── 4. 跑一轮真实对话 ──
 console.log('\n[4] 驱动一轮真实 agent 运行（需要等模型）');
@@ -244,6 +248,108 @@ const rename = await pp.evalAsync(`
   return { title: app.S.sessions[0].title, shown: [...document.querySelectorAll('.session-item .title')].map((e) => e.textContent) };
 `);
 ok('双击标题重命名并写入会话', rename.title === 'E2E 改名' && (rename.shown || []).includes('E2E 改名'), JSON.stringify(rename).slice(0, 140));
+
+// ── 10. 双击 / 拖拽（直接驱动 host，不调模型，免费）──
+console.log('\n[10] 双击 / 拖拽（直接驱动 host）');
+const logBeforeDblDrag = await fp.evalAsync('const l=document.getElementById("log"); return l ? l.textContent : "";');
+const dblDrag = await pp.evalAsync(`
+  const app = window.__APP__;
+  const snap = String(await app.host.snapshot('full'));
+  const idOf = (kw) => {
+    const line = snap.split('\\n').find((l) => l.includes(kw));
+    const m = line && /\\[(e[a-z0-9]+_\\d+_\\d+)\\]/.exec(line);
+    return m ? m[1] : null;
+  };
+  const out = {};
+  try {
+    const tool = app.host.tools.find((t) => t.name === 'browser_double_click');
+    out.dblId = idOf('双击我');
+    out.dbl = String(await tool.run({ id: out.dblId, reason: 'e2e-dbl' }));
+  } catch (e) { out.dblErr = String((e && e.message) || e); }
+  try {
+    const tool = app.host.tools.find((t) => t.name === 'browser_drag');
+    out.srcId = idOf('拖我');
+    out.dstId = idOf('拖到这里');
+    out.drag = String(await tool.run({ from: out.srcId, to: out.dstId, reason: 'e2e-drag' }));
+  } catch (e) { out.dragErr = String((e && e.message) || e); }
+  return out;
+`);
+ok('双击工具执行成功', !!dblDrag.dblId && /已双击/.test(String(dblDrag.dbl || '')), dblDrag.dblErr || String(dblDrag.dbl || '').split('\n')[0]);
+ok('拖拽工具执行成功', !!dblDrag.srcId && !!dblDrag.dstId && /已拖动/.test(String(dblDrag.drag || '')), dblDrag.dragErr || String(dblDrag.drag || '').split('\n')[0]);
+await sleep(400);
+const logAfterDblDrag = await fp.evalAsync('const l=document.getElementById("log"); return l ? l.textContent : "";');
+const newLog = String(logAfterDblDrag).slice(String(logBeforeDblDrag).length);
+ok('页面记录了双击事件', /双击按钮被双击/.test(newLog), newLog.replace(/\n/g, ' | ').slice(-80));
+ok('页面记录了拖拽落点', /被拖到落点/.test(newLog), newLog.replace(/\n/g, ' | ').slice(-80));
+
+// ── 11. 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（直接驱动 host，不调模型）──
+console.log('\n[11] 鼠标手势 / 键盘 / 选区（直接驱动 host）');
+const logBeforeGestures = await fp.evalAsync('const l=document.getElementById("log"); return l ? l.textContent : "";');
+const gestures = await pp.evalAsync(`
+  const app = window.__APP__;
+  const snap = String(await app.host.snapshot('full'));
+  const idOf = (kw) => {
+    const line = snap.split('\\n').find((l) => l.includes(kw));
+    const m = line && /\\[(e[a-z0-9]+_\\d+_\\d+)\\]/.exec(line);
+    return m ? m[1] : null;
+  };
+  const tool = (name) => app.host.tools.find((t) => t.name === name);
+  const out = {};
+  try {
+    out.hoverId = idOf('悬停我');
+    out.hover = String(await tool('browser_hover').run({ id: out.hoverId, reason: 'e2e-hover' }));
+  } catch (e) { out.hoverErr = String((e && e.message) || e); }
+  try {
+    out.rcId = idOf('右键我');
+    out.rc = String(await tool('browser_mouse').run({ action: 'right_click', id: out.rcId, reason: 'e2e-rc' }));
+  } catch (e) { out.rcErr = String((e && e.message) || e); }
+  try {
+    out.midId = idOf('中键我');
+    out.mid = String(await tool('browser_mouse').run({ action: 'middle_click', id: out.midId }));
+  } catch (e) { out.midErr = String((e && e.message) || e); }
+  try {
+    out.lpId = idOf('长按我');
+    out.lp = String(await tool('browser_mouse').run({ action: 'long_press', id: out.lpId, holdMs: 700 }));
+  } catch (e) { out.lpErr = String((e && e.message) || e); }
+  try {
+    out.padId = idOf('轨迹区');
+    out.ges = String(await tool('browser_mouse').run({ action: 'gesture', shape: 'circle', radius: 25, steps: 24, id: out.padId }));
+  } catch (e) { out.gesErr = String((e && e.message) || e); }
+  try {
+    out.wheelId = idOf('滚轮我');
+    out.wheel = String(await tool('browser_mouse').run({ action: 'wheel', id: out.wheelId, deltaY: 120, times: 3 }));
+  } catch (e) { out.wheelErr = String((e && e.message) || e); }
+  try {
+    out.keyId = idOf('按键目标');
+    out.key = String(await tool('browser_press_key').run({ key: 'Escape', id: out.keyId }));
+  } catch (e) { out.keyErr = String((e && e.message) || e); }
+  try {
+    out.selId = idOf('第一段');
+    out.sel = String(await tool('browser_select_text').run({ id: out.selId, mode: 'element' }));
+  } catch (e) { out.selErr = String((e && e.message) || e); }
+  return out;
+`);
+ok('悬停工具执行成功', !!gestures.hoverId && /已悬停/.test(String(gestures.hover || '')), gestures.hoverErr || String(gestures.hover || '').split('\n')[0]);
+ok('悬停后新菜单出现在增量快照里', /悬停菜单项/.test(String(gestures.hover || '')), String(gestures.hover || '').slice(0, 60));
+ok('右键工具执行成功', !!gestures.rcId && /已右键/.test(String(gestures.rc || '')), gestures.rcErr || String(gestures.rc || '').split('\n')[0]);
+ok('右键后自定义菜单出现在增量快照里', /右键菜单项/.test(String(gestures.rc || '')), String(gestures.rc || '').slice(0, 60));
+ok('中键工具执行成功', !!gestures.midId && /已中键点击/.test(String(gestures.mid || '')), gestures.midErr || String(gestures.mid || '').split('\n')[0]);
+ok('长按工具执行成功', !!gestures.lpId && /已长按/.test(String(gestures.lp || '')), gestures.lpErr || String(gestures.lp || '').split('\n')[0]);
+ok('轨迹手势执行成功', !!gestures.padId && /已画圈/.test(String(gestures.ges || '')), gestures.gesErr || String(gestures.ges || '').split('\n')[0]);
+ok('滚轮工具执行成功', !!gestures.wheelId && /已对/.test(String(gestures.wheel || '')), gestures.wheelErr || String(gestures.wheel || '').split('\n')[0]);
+ok('按键工具执行成功', !!gestures.keyId && /已按键 Escape/.test(String(gestures.key || '')), gestures.keyErr || String(gestures.key || '').split('\n')[0]);
+ok('选区工具执行成功', !!gestures.selId && /已选中 element/.test(String(gestures.sel || '')), gestures.selErr || String(gestures.sel || '').split('\n')[0]);
+
+await sleep(400);
+const pageState = await fp.evalAsync(`return {
+  log: document.getElementById("log") ? document.getElementById("log").textContent : "",
+  selection: String(window.getSelection()).slice(0, 40),
+  wheelScroll: Math.round((document.getElementById("wheelbox") || {}).scrollTop || 0),
+};`);
+const newLog2 = String(pageState.log).slice(String(logBeforeGestures).length);
+ok('页面记录了全部手势事件', /悬停菜单出现/.test(newLog2) && /右键菜单出现/.test(newLog2) && /中键被按下/.test(newLog2) && /长按被识别/.test(newLog2) && /轨迹收到/.test(newLog2) && /滚轮被触发/.test(newLog2) && /收到按键 Escape/.test(newLog2), newLog2.replace(/\n/g, ' | ').slice(-200));
+ok('滚轮真的滚动了最近的可滚动容器', pageState.wheelScroll > 0, 'scrollTop=' + pageState.wheelScroll);
+ok('选区落在页面上（Selection API）', String(pageState.selection).length > 0, String(pageState.selection));
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

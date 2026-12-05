@@ -48,7 +48,8 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | 能力 | 说明 |
 |---|---|
 | **页面快照** | 带 id 的可交互元素清单 + 正文摘要 + 滚动位置。默认增量：同页第二次调用只回报新增元素 |
-| **点击 / 输入** | 原生 setter 和事件，可回车提交并等页面加载；跨快照 id 不变，能"先输入再点按钮" |
+| **点击 / 输入 / 双击 / 拖拽** | 原生 setter 和事件，可回车提交并等页面加载；双击派发两次 click + dblclick；拖拽走 pointer/mouse 事件序列（滑块、排序、画布平移、改尺寸）。跨快照 id 不变，能"先输入再点按钮" |
+| **悬停 / 右键 / 手势 / 键盘** | 悬停弹菜单；右键、中键、长按、轨迹（画圈/划线）、元素上的滚轮；Escape/Enter/Tab/方向键等按键；选区（元素/词/区间）。都是合成事件：页面自己的监听器能收到，浏览器原生菜单/原生滚轮滚动/原生焦点移动做不到 |
 | **多标签** | 列 / 切 / 开（可后台）/ 关。操作目标是显式状态，**不跟着浏览器焦点跑** |
 | **跨域 iframe** | 逐帧扫描主 frame 与所有子 frame（含跨域、含嵌套两级以上）；点的时候按 id→frame 路由到元素所在的 frame |
 | **联网** | `web_search` / `read_url` 调 DeepSeek REST 搜索与抓取 |
@@ -115,7 +116,13 @@ docs/                         开发环境说明、交接文档
 | 工具 | 说明 |
 |---|---|
 | `browser_snapshot` | 页面快照：可交互元素（带 id）+ 正文摘要 + 滚动位置，默认增量；逐帧扫同源与**跨域** iframe |
-| `browser_click` / `browser_type` | 按 id 点击 / 输入，`submit` 可回车提交并等加载；跨域 frame 里的元素也能操作 |
+| `browser_click` / `browser_double_click` | 按 id 点击 / 双击（两次 click + dblclick）；跨域 frame 里的元素也能操作 |
+| `browser_type` | 按 id 输入文本，`submit` 可回车提交并等加载 |
+| `browser_drag` | 从 `from` 拖到 `to`，或按 `dx`/`dy` 位移；可带 `modifiers`；合成 pointer/mouse 事件（滑块、排序、平移、改尺寸），原生 HTML5 拖放不支持 |
+| `browser_hover` | 悬停某个 id 触发 hover 菜单/提示，并返回悬停后新增的元素 |
+| `browser_mouse` | 手势：`right_click` 右键、`middle_click` 中键、`long_press` 长按、`gesture` 轨迹（circle/line）、`wheel` 元素滚轮（会滚动最近的可滚动祖先） |
+| `browser_press_key` | 按键（`key` + `modifiers`，可先聚焦 `id`）；Escape/Enter/Tab/方向键等 |
+| `browser_select_text` | 选区：元素全部文本、中心处一个词（`word`），或两个元素之间的区间（`range` + `to`） |
 | `browser_scroll` / `browser_navigate` | 滚动（可指定 `frame` 滚 iframe 内部）/ 在当前操作标签页跳转 |
 | `browser_list_tabs` | 列出**所有窗口**的标签页，标出「当前聚焦」「操作目标在这个窗口」 |
 | `browser_switch_tab` | 切换目标（id 或 序号+`windowId`，可跨窗口），`focus:false` 后台接管 |
@@ -191,11 +198,11 @@ node dev/test-compact.mjs    # 上下文压缩切点与摘要请求（19 项）
 node dev/test-skills.mjs     # Skill 解析 / 合并 / 索引（24 项）
 node dev/test-sessions.mjs   # 会话导出 / 搜索 / 用量与费用估算（31 项）
 node dev/test-agent.mjs      # agent 循环：工具配对、审批、异常、步数上限（28 项）
-node dev/test-host.mjs       # 动作分级、三档×站点规则、跨 frame 路由（35 项）
+node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区（78 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 ```
 
-页面侧回归页：`http://127.0.0.1:8099/dev/fixtures/dom-test.html`（22 项断言）—— open shadow root、同源 iframe、id 跨快照稳定性、"序列化执行"（用 `new Function` 只保留函数源码，模拟注入到隔离世界）。
+页面侧回归页：`http://127.0.0.1:8099/dev/fixtures/dom-test.html`（57 项断言）—— open shadow root、同源 iframe、id 跨快照稳定性、双击/拖拽/手势/键盘/选区的事件序列、"序列化执行"（用 `new Function` 只保留函数源码，模拟注入到隔离世界）。
 
 ### 真浏览器 E2E
 
@@ -204,9 +211,9 @@ Chrome 158 移除 `--load-extension` 之后，真扩展只能这么验：**独�
 ```powershell
 node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh     # 打印 pid 与调试端口（默认 9333）
-node dev/e2e-frames.mjs 9333                   # 跨域 iframe：29 项，不调模型、免费
+node dev/e2e-frames.mjs 9333                   # 跨域 iframe：33 项，不调模型、免费
 node dev/e2e-windows.mjs 9333                  # 跨窗口：17 项，不调模型、免费
-node dev/e2e-edge.mjs 9333                     # 模型端到端：23 项，真实调 DeepSeek
+node dev/e2e-edge.mjs 9333                     # 模型端到端：40 项，真实调 DeepSeek
 taskkill /PID <pid> /T /F                      # 用完关掉
 ```
 
@@ -222,8 +229,8 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
-- 增量快照、上下文压缩、DOM 穿透（22 项）、跨域 iframe（29 项）、跨窗口（17 项）、跨标签四个工具
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 23/23、**137 项单测**全通过
+- 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、**180 项单测**全通过
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**
@@ -236,6 +243,10 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - [ ] **标签页分组** —— 没有 tab group 管理
 - [ ] **封闭 shadow root**（`mode: "closed"`）—— 标准无法从外部访问
 - [ ] **sandbox frame** —— 未开 `allow-scripts` 的框架可读不可操作（沙箱语义）
+- [ ] **原生 HTML5 拖放** —— 合成事件触发不了 `dragstart` / `drop`（图片、文件拖放拖不动；依赖 `setPointerCapture` 的库也可能拖不动）
+- [ ] **跨 iframe 拖拽** —— 坐标是 frame 局部的，`from` / `to` 必须在同一个 frame
+- [ ] **原生鼠标行为** —— 原生右键菜单、中键开新标签、原生滚轮滚动、Tab 移焦点都出不来（只对页面自己的监听器生效）
+- [ ] **触摸手势** —— 只做鼠标/指针事件，没做 `touchstart` 系列（移动端页面不适用）
 - [ ] **截图兜底** —— 需要多模态模型，DeepSeek 文本模型不适用
 - [ ] **Skill 无签名** —— 从 URL 导入时无法验证来源，请先看清内容
 

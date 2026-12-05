@@ -23,6 +23,33 @@
     <input id="inp" placeholder="A 的输入框" />
   </p>
 
+  <p>
+    <button id="dbl">双击我</button>
+    <button id="drag-src" role="button">拖我</button>
+    <div id="drag-dst" role="button" style="display:inline-block;padding:6px 12px;border:1px dashed #999;border-radius:8px">拖到这里</div>
+  </p>
+
+  <p>
+    <button id="hover-src">悬停我</button>
+    <span id="hover-menu" role="button" style="display:none;padding:2px 8px;border:1px dashed #999;border-radius:6px">悬停菜单项</span>
+    <button id="rc-src">右键我</button>
+    <span id="rc-menu" role="button" style="display:none;padding:2px 8px;border:1px dashed #999;border-radius:6px">右键菜单项</span>
+    <button id="mid-src">中键我</button>
+  </p>
+  <p>
+    <button id="lp-src">长按我</button>
+    <div id="pad" role="button" style="display:inline-block;width:80px;height:60px;border:1px solid #999;border-radius:8px">轨迹区</div>
+    <div id="wheelbox" style="display:inline-block;height:56px;width:200px;overflow:auto;border:1px solid #ccc">
+      <button id="wheel-target">滚轮我</button>
+      <div style="height:300px"></div>
+    </div>
+    <button id="key-target">按键目标</button>
+  </p>
+  <p>
+    <span id="sel-p" role="button">第一段：选我这段文字。</span>
+    <span id="sel-q" role="button">第二段：区间终点。</span>
+  </p>
+
   <p>点击/输入记录（只有被真正操作时才会增加）：</p>
   <pre id="log">（暂无）</pre>
 
@@ -32,6 +59,45 @@
     const write = (s) => { if (n === 0) log.textContent = ''; log.textContent += ++n + '. ' + s + '\n'; };
     document.getElementById('mark').addEventListener('click', () => write('A 的按钮被点击 ' + new Date().toLocaleTimeString()));
     document.getElementById('inp').addEventListener('change', (e) => write('A 的输入框被写入「' + e.target.value + '」'));
+    document.getElementById('dbl').addEventListener('dblclick', () => write('A 的双击按钮被双击'));
+    // 拖拽判据：起点按下后，在终点元素上松开
+    let dragging = false;
+    document.getElementById('drag-src').addEventListener('pointerdown', () => { dragging = true; });
+    document.addEventListener('pointerup', (e) => {
+      if (!dragging) return;
+      dragging = false;
+      if (e.target && e.target.id === 'drag-dst') write('A 的元素被拖到落点');
+    });
+
+    // 鼠标手势 / 键盘 / 选区
+    document.getElementById('hover-src').addEventListener('mouseenter', () => {
+      document.getElementById('hover-menu').style.display = 'inline-block';
+      write('A 的悬停菜单出现');
+    });
+    document.getElementById('rc-src').addEventListener('contextmenu', () => {
+      document.getElementById('rc-menu').style.display = 'inline-block';
+      write('A 的右键菜单出现');
+    });
+    document.getElementById('mid-src').addEventListener('auxclick', () => write('A 的中键被按下'));
+    let lpDown = 0;
+    document.getElementById('lp-src').addEventListener('mousedown', () => { lpDown = Date.now(); });
+    document.getElementById('lp-src').addEventListener('mouseup', () => {
+      if (Date.now() - lpDown >= 500) write('A 的长按被识别');
+    });
+    let padDown = false;
+    let padMoves = 0;
+    document.getElementById('pad').addEventListener('pointerdown', () => { padDown = true; });
+    document.addEventListener('pointermove', () => { if (padDown) padMoves++; });
+    document.addEventListener('pointerup', () => {
+      if (padDown && padMoves >= 10) write('A 的轨迹收到 ' + padMoves + ' 个移动');
+      padDown = false;
+    });
+    document.getElementById('wheel-target').addEventListener('wheel', (e) => write('A 的滚轮被触发 ' + e.deltaY));
+    document.getElementById('key-target').addEventListener('keydown', (e) => write('A 收到按键 ' + e.key));
+    document.addEventListener('selectionchange', () => {
+      const t = String(window.getSelection());
+      if (t.length > 3) write('A 选中了 ' + t.length + ' 字');
+    });
   </script>
 </body>
 </html>

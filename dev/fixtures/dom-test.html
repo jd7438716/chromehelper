@@ -14,6 +14,29 @@
   <p>
     <button id="plain-btn">普通按钮</button>
     <input id="plain-input" placeholder="普通输入框" />
+    <button id="dbl-btn">双击我</button>
+    <button id="drag-src" role="button">拖我</button>
+    <div id="drag-dst" role="button" style="display:inline-block;padding:6px 12px;border:1px dashed #999;border-radius:8px">放这里</div>
+  </p>
+  <p>
+    <button id="hover-btn">悬停我</button>
+    <span id="hover-menu" role="button" style="display:none">悬停菜单项</span>
+    <button id="rc-btn">右键我</button>
+    <span id="rc-menu" role="button" style="display:none">右键菜单项</span>
+    <button id="mid-btn">中键我</button>
+  </p>
+  <p>
+    <button id="lp-btn">长按我</button>
+    <div id="pad" role="button" style="display:inline-block;width:80px;height:60px;border:1px solid #999;border-radius:8px">轨迹区</div>
+    <div id="scroller" style="display:inline-block;height:56px;width:200px;overflow:auto;border:1px solid #ccc">
+      <button id="wheel-btn">滚轮我</button>
+      <div style="height:300px"></div>
+    </div>
+    <button id="key-btn">按键目标</button>
+  </p>
+  <p>
+    <span id="sel-p" role="button">第一段选中文字测试内容</span>
+    <span id="sel-q" role="button">第二段用于区间选择</span>
   </p>
   <div id="shadow-host"></div>
   <div id="frame-host"></div>
@@ -41,7 +64,49 @@
     frame.height = '80';
     document.getElementById('frame-host').appendChild(frame);
 
-    setTimeout(() => {
+    // 双击 / 拖拽的判据：页面自己记录收到了哪些事件
+    let dblCount = 0;
+    const clickDetails = [];
+    document.getElementById('dbl-btn').addEventListener('dblclick', () => { dblCount++; });
+    document.getElementById('dbl-btn').addEventListener('click', (e) => clickDetails.push(e.detail));
+    const dragEvts = [];
+    document.getElementById('drag-src').addEventListener('pointerdown', (e) => dragEvts.push('down:' + e.buttons));
+    document.addEventListener('pointermove', (e) => { if (e.buttons === 1) dragEvts.push('move'); });
+    document.getElementById('drag-dst').addEventListener('pointerup', () => dragEvts.push('up-on-dst'));
+    let dragStartPoint = null;
+    let dragEndPoint = null;
+    document.getElementById('drag-src').addEventListener('pointerdown', (e) => { dragStartPoint = { x: Math.round(e.clientX), y: Math.round(e.clientY) }; });
+    document.addEventListener('pointerup', (e) => { if (dragStartPoint) dragEndPoint = { x: Math.round(e.clientX), y: Math.round(e.clientY) }; });
+    let dragCtrl = null;
+    document.getElementById('drag-src').addEventListener('pointerdown', (e) => { dragCtrl = e.ctrlKey; });
+
+    // 鼠标手势 / 键盘 / 选区的判据
+    const hoverMenu = document.getElementById('hover-menu');
+    let hoverSeen = false;
+    document.getElementById('hover-btn').addEventListener('mouseover', () => { hoverSeen = true; });
+    document.getElementById('hover-btn').addEventListener('mouseenter', () => { hoverMenu.style.display = 'inline-block'; });
+    let contextSeen = '';
+    document.getElementById('rc-btn').addEventListener('contextmenu', (e) => { contextSeen = 'right:' + e.button; });
+    let middleSeen = '';
+    document.getElementById('mid-btn').addEventListener('auxclick', (e) => { middleSeen = 'mid:' + e.button; });
+    let lpDown = 0;
+    let lpUp = 0;
+    document.getElementById('lp-btn').addEventListener('mousedown', () => { lpDown = Date.now(); });
+    document.getElementById('lp-btn').addEventListener('mouseup', () => { lpUp = Date.now(); });
+    let gestureDown = false;
+    let gestureMoves = 0;
+    document.getElementById('pad').addEventListener('pointerdown', () => { gestureDown = true; });
+    document.addEventListener('pointermove', () => { if (gestureDown) gestureMoves++; });
+    document.addEventListener('pointerup', () => { gestureDown = false; });
+    let wheelDelta = 0;
+    document.getElementById('wheel-btn').addEventListener('wheel', (e) => { wheelDelta += e.deltaY; });
+    const keyLog = [];
+    document.getElementById('key-btn').addEventListener('keydown', (e) => keyLog.push(e.key + (e.ctrlKey ? '+ctrl' : '')));
+    document.getElementById('key-btn').addEventListener('keyup', () => keyLog.push('up'));
+    let selSeen = '';
+    document.addEventListener('selectionchange', () => { selSeen = String(window.getSelection()).slice(0, 60); });
+
+    setTimeout(async () => {
       try {
         const snap = PAGE.snapshotPage(150, 'full');
         t('快照包含普通按钮', snap.elements.includes('普通按钮'));
@@ -107,6 +172,106 @@
         logs.push('✗ 抛异常：' + (err && err.message));
       }
 
+      // ── [5b] 双击 / 拖拽 ──
+      try {
+        const s = PAGE.snapshotPage(150, 'full');
+        const idOf = (kw) => {
+          const line = s.elements.split('\n').find((l) => l.includes(kw));
+          const m = line && /\[(e[a-z0-9]+_\d+_\d+)\]/.exec(line);
+          return m ? m[1] : null;
+        };
+        const dblId = idOf('双击我');
+        const srcId = idOf('拖我');
+        const dstId = idOf('放这里');
+        t('双击元素出现在快照里', !!dblId, dblId);
+        t('拖拽起点/终点出现在快照里', !!srcId && !!dstId, srcId + ' / ' + dstId);
+
+        const dblRes = PAGE.doubleClickElement(dblId);
+        t('双击返回 ok', !!(dblRes && dblRes.ok), JSON.stringify(dblRes).slice(0, 80));
+        t('双击派发了一次 dblclick', dblCount === 1, 'dblCount=' + dblCount);
+        t('双击的两次 click detail 依次为 1/2', clickDetails.join(',') === '1,2', clickDetails.join(','));
+
+        const dragRes = PAGE.dragElement(srcId, dstId, 0, 0, 8);
+        t('拖拽返回 ok 且步数足够', !!(dragRes && dragRes.ok) && dragRes.steps >= 8, JSON.stringify(dragRes).slice(0, 110));
+        t('拖拽先按下（buttons=1）', dragEvts[0] === 'down:1', dragEvts.join('→'));
+        t('拖拽中途有移动事件', dragEvts.filter((x) => x === 'move').length >= 8, 'moves=' + dragEvts.filter((x) => x === 'move').length);
+        t('松开事件落在终点元素上', dragEvts.includes('up-on-dst'), dragEvts.join('→'));
+        t('拖拽终点确实在终点元素内', dragEndPoint && dragRes.end && Math.abs(dragEndPoint.x - dragRes.end.x) <= 1 && Math.abs(dragEndPoint.y - dragRes.end.y) <= 1, JSON.stringify({ start: dragStartPoint, end: dragEndPoint, reported: dragRes && dragRes.end }));
+        t('终点坐标和起点不同（真的移动了）', dragStartPoint && dragEndPoint && Math.hypot(dragEndPoint.x - dragStartPoint.x, dragEndPoint.y - dragStartPoint.y) > 10, JSON.stringify({ start: dragStartPoint, end: dragEndPoint }));
+
+        // dx/dy 模式：不传 to，按位移拖
+        const byOffset = PAGE.dragElement(srcId, null, 40, 0, 6);
+        t('按 dx/dy 偏移拖拽可用', !!(byOffset && byOffset.ok) && byOffset.to === null && byOffset.steps >= 6, JSON.stringify(byOffset).slice(0, 100));
+
+        // 修饰键（Ctrl 拖拽多选排序）
+        const byCtrl = PAGE.dragElement(srcId, dstId, 0, 0, 4, ['ctrl']);
+        t('拖拽可以带修饰键（Ctrl）', !!(byCtrl && byCtrl.ok) && dragCtrl === true, 'ctrl=' + dragCtrl);
+
+        const dblErr = errOf(() => PAGE.doubleClickElement('e9999'));
+        t('双击不存在的 id 返回 {__err} 且提示重新快照', /重新|snapshot|格式/.test(dblErr), dblErr);
+        const dragErr = errOf(() => PAGE.dragElement('e9999', null, 10, 0, 4));
+        t('拖拽不存在的 id 返回 {__err} 且提示重新快照', /重新|snapshot|格式/.test(dragErr), dragErr);
+      } catch (e) {
+        logs.push('✗ [双击/拖拽] 抛异常：' + (e && e.message));
+      }
+
+      // ── [5c] 鼠标手势 / 键盘 / 选区 ──
+      try {
+        const s3 = PAGE.snapshotPage(150, 'full');
+        const idOf3 = (kw) => {
+          const line = s3.elements.split('\n').find((l) => l.includes(kw));
+          const m = line && /\[(e[a-z0-9]+_\d+_\d+)\]/.exec(line);
+          return m ? m[1] : null;
+        };
+        const hoverId = idOf3('悬停我');
+        const rcId = idOf3('右键我');
+        const midId = idOf3('中键我');
+        const lpId = idOf3('长按我');
+        const padId = idOf3('轨迹区');
+        const wheelId = idOf3('滚轮我');
+        const keyId = idOf3('按键目标');
+        const selP = idOf3('第一段选中文字测试内容');
+        const selQ = idOf3('第二段用于区间选择');
+        t('手势元素都出现在快照里', !!hoverId && !!rcId && !!midId && !!lpId && !!padId && !!wheelId && !!keyId, [hoverId, rcId, midId, lpId, padId, wheelId, keyId].join(','));
+
+        const hov = PAGE.mouseGestureElement(hoverId, 'hover', {});
+        t('悬停触发 mouseover/mouseenter', !!(hov && hov.ok) && hoverSeen === true && hoverMenu.style.display !== 'none', JSON.stringify(hov).slice(0, 80));
+
+        const rc = PAGE.mouseGestureElement(rcId, 'right_click', {});
+        t('右键派发 contextmenu（button=2）', !!(rc && rc.ok) && contextSeen === 'right:2', contextSeen);
+        const mid = PAGE.mouseGestureElement(midId, 'middle_click', {});
+        t('中键派发 auxclick（button=1）', !!(mid && mid.ok) && middleSeen === 'mid:1', middleSeen);
+
+        PAGE.mouseGestureElement(lpId, 'down', { button: 0 });
+        await new Promise((r) => setTimeout(r, 650));
+        PAGE.mouseGestureElement(lpId, 'up', { button: 0 });
+        t('长按：按下与松开间隔 ≥ 600ms', lpUp - lpDown >= 600, `${lpUp - lpDown}ms`);
+
+        const ges = PAGE.mouseGestureElement(padId, 'gesture', { shape: 'circle', radius: 30, steps: 20 });
+        t('轨迹手势返回圆形路径与步数', !!(ges && ges.ok) && ges.shape === 'circle' && ges.points === 20, JSON.stringify(ges).slice(0, 90));
+        t('轨迹区收到连续的移动事件', gestureMoves >= 15, 'moves=' + gestureMoves);
+
+        const wheel = PAGE.mouseGestureElement(wheelId, 'wheel', { deltaY: 120, times: 2 });
+        t('滚轮事件送达元素', wheelDelta === 240, 'delta=' + wheelDelta);
+        t('滚轮会滚动最近的可滚动祖先', !!(wheel && wheel.ok) && wheel.scrolled === true && wheel.scrollTop > 0, JSON.stringify(wheel).slice(0, 110));
+
+        const key = PAGE.pressKeyOnElement(keyId, 'Escape', ['ctrl']);
+        t('按键派发 keydown/keyup 且带修饰键', !!(key && key.ok) && keyLog.includes('Escape+ctrl') && keyLog.includes('up'), keyLog.join(','));
+        const keyNoId = PAGE.pressKeyOnElement(null, 'Tab', []);
+        t('不带 id 时按键发给当前焦点元素', !!(keyNoId && keyNoId.ok) && keyNoId.key === 'Tab', JSON.stringify(keyNoId).slice(0, 80));
+
+        const selAll = PAGE.selectTextInElement(selP, null, 'element');
+        t('选中元素全部文本', !!(selAll && selAll.ok) && selAll.text.includes('第一段'), selAll && selAll.text);
+        const selWord = PAGE.selectTextInElement(selP, null, 'word');
+        t('按词选中非空', !!(selWord && selWord.ok) && selWord.length > 0, selWord && selWord.text);
+        const selRange = PAGE.selectTextInElement(selP, selQ, 'range');
+        t('区间选择覆盖两段', !!(selRange && selRange.ok) && selRange.text.includes('第一段') && selRange.text.includes('第二段'), selRange && selRange.text.slice(0, 40));
+        await new Promise((r) => setTimeout(r, 80));
+        t('选区变化触发了 selectionchange', selSeen.length > 0, selSeen);
+      } catch (e) {
+        logs.push('✗ [鼠标手势/键盘/选区] 抛异常：' + (e && e.message));
+      }
+
       // ── [6] 模拟 chrome.scripting 的注入：只保留函数自身源码，隔离世界里没有任何外层变量 ──
       const iso = (fn) => new Function('return (' + fn.toString() + ')')();
       try {
@@ -127,6 +292,20 @@
         t('[序列化] clickElement 可独立执行', clicked2);
         iso(PAGE.typeIntoElement)(iid, 'iso-ok', false);
         t('[序列化] typeIntoElement 可独立执行', sr.getElementById('si').value === 'iso-ok', sr.getElementById('si').value);
+        const dblId2 = pick2('双击我');
+        const srcId2 = pick2('拖我');
+        const dstId2 = pick2('放这里');
+        const dblBefore = dblCount;
+        iso(PAGE.doubleClickElement)(dblId2);
+        t('[序列化] doubleClickElement 可独立执行', dblCount === dblBefore + 1, 'dblCount=' + dblCount);
+        const dr2 = iso(PAGE.dragElement)(srcId2, dstId2, 0, 0, 5);
+        t('[序列化] dragElement 可独立执行', !!(dr2 && dr2.ok), JSON.stringify(dr2).slice(0, 90));
+        const hv2 = iso(PAGE.mouseGestureElement)(pick2('悬停我'), 'hover', {});
+        t('[序列化] mouseGestureElement 可独立执行', !!(hv2 && hv2.ok), JSON.stringify(hv2).slice(0, 80));
+        const pk2 = iso(PAGE.pressKeyOnElement)(pick2('按键目标'), 'Tab', []);
+        t('[序列化] pressKeyOnElement 可独立执行', !!(pk2 && pk2.ok), JSON.stringify(pk2).slice(0, 80));
+        const st2 = iso(PAGE.selectTextInElement)(pick2('第一段选中文字测试内容'), null, 'element');
+        t('[序列化] selectTextInElement 可独立执行', !!(st2 && st2.ok) && st2.length > 0, JSON.stringify(st2).slice(0, 80));
         const sc = iso(PAGE.scrollPage)(10);
         t('[序列化] scrollPage 可独立执行', !!sc && sc.ok === true);
       } catch (e) {

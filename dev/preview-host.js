@@ -119,11 +119,59 @@
       if (!m.found) throw new Error('元素不存在或已过期: ' + args[0]);
       return { ok: true, tag: m.tag, text: m.label };
     },
+    doubleClickElement: (args) => {
+      const m = metaFor(args[0]);
+      if (!m.found) throw new Error('元素不存在或已过期: ' + args[0]);
+      return { ok: true, tag: m.tag, text: m.label };
+    },
+    dragElement: (args) => {
+      const m = metaFor(args[0]);
+      if (!m.found) throw new Error('元素不存在或已过期: ' + args[0]);
+      const to = args[1] ? metaFor(args[1]) : null;
+      if (args[1] && !to.found) throw new Error('元素不存在或已过期: ' + args[1]);
+      return {
+        ok: true,
+        from: { tag: m.tag, text: m.label },
+        to: to ? { tag: to.tag, text: to.label } : null,
+        hit: null,
+        steps: Math.max(2, Math.round(Number(args[4])) || 12),
+        distance: Math.round(Math.hypot(Number(args[2]) || 0, Number(args[3]) || 0)),
+        end: { x: 0, y: 0 },
+      };
+    },
     typeIntoElement: (args) => {
       const m = metaFor(args[0]);
       if (!m.found) throw new Error('元素不存在或已过期: ' + args[0]);
       return { ok: true, tag: m.tag, value: String(args[1] || '') };
     },
+    mouseGestureElement: (args) => {
+      const m = metaFor(args[0]);
+      if (!m.found) throw new Error('元素不存在或已过期: ' + args[0]);
+      const action = String(args[1] || '');
+      const opts = args[2] || {};
+      const base = { ok: true, action, tag: m.tag, text: m.label };
+      if (action === 'wheel') {
+        const deltaY = (Number(opts.deltaY) || 0) * (Number(opts.times) || 1);
+        return { ...base, deltaY, scrolled: true, scrollTop: Math.max(0, deltaY / 2) };
+      }
+      if (action === 'gesture') {
+        return { ...base, shape: opts.shape === 'circle' ? 'circle' : 'line', points: Number(opts.steps) || 12, end: { x: 0, y: 0 } };
+      }
+      return base;
+    },
+    pressKeyOnElement: (args) => ({
+      ok: true,
+      key: String(args[1] || ''),
+      target: args[0] ? 'button' : 'body',
+      label: args[0] ? '示例目标' : '',
+      focused: !!args[0],
+    }),
+    selectTextInElement: (args) => ({
+      ok: true,
+      mode: String(args[2] || 'element'),
+      text: '示例选中文字',
+      length: 6,
+    }),
     scrollPage: () => ({ ok: true, before: 0, pageHeight: 1600, viewportHeight: 800 }),
   };
 

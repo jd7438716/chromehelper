@@ -72,6 +72,13 @@ console.log('\n[2] 打开跨域 iframe 夹具');
 const existing = (await list()).filter((t) => t.type === 'page' && t.url === FIXTURE);
 for (const t of existing) await fetch(`${BASE}/json/close/${t.id}`).catch(() => {});
 const fixture = await newPage(FIXTURE);
+// 临时 profile 里可能混进别的标签页（Edge 首次运行导入 / 同步 / 上次残留）。它们一旦被激活就会把
+// currentTabId 抢走，表现成一批莫名其妙的失败。**先开夹具再清场**：关掉最后一个标签页会让浏览器直接退出。
+for (const t of await list()) {
+  if (t.type !== 'page') continue;
+  if (t.url === FIXTURE || String(t.url).startsWith('chrome-extension://') || String(t.url).startsWith('devtools://')) continue;
+  await fetch(`${BASE}/json/close/${t.id}`).catch(() => {});
+}
 await sleep(1800);
 const fp = cdp(fixture.webSocketDebuggerUrl);
 await fp.open();
@@ -109,10 +116,13 @@ await pp.evalAsync(`
 const tabInfo = await pp.evalAsync(`
   const [t] = await chrome.tabs.query({ url: ${JSON.stringify(FIXTURE)} });
   if (!t) return { ok: false };
-  await chrome.tabs.update(t.id, { active: true });
-  return { ok: true, id: t.id };
+  // 显式钉住操作目标（host 的 targetTabId）：Edge 首次运行/同步会在后台弹标签页并激活，
+  // 不钉住的话 currentTabId 会跟着活动标签漂走，整段测试变成在别的页面上跑
+  const sw = window.__APP__.host.tools.find((x) => x.name === 'browser_switch_tab');
+  const r = String(await sw.run({ tabId: t.id, focus: true }));
+  return { ok: true, id: t.id, r: r.slice(0, 40) };
 `);
-ok('夹具已设为活动标签', tabInfo.ok, JSON.stringify(tabInfo));
+ok('夹具已设为操作目标（钉住，不受其他标签页干扰）', tabInfo.ok, JSON.stringify(tabInfo).slice(0, 80));
 
 // ── 4. 快照：跨域 frame 的元素必须出现 ──
 console.log('\n[4] 快照（逐帧扫描）');
@@ -256,6 +266,48 @@ const delta = await pp.evalAsync(`
   catch (e) { return 'DELTA ERROR: ' + String((e && e.message) || e); }
 `);
 ok('增量快照没有报错', !String(delta).startsWith('DELTA ERROR'), String(delta).slice(0, 60));
+
+// ── 8. iframe 重建：旧 id 必须说清「失效了，请重新快照」，而不是把裸 chrome 文案丢给模型 ──
+// （旧 id 里带的是旧隔离世界的 token，新世界里永远不合法 —— 这里锁住这个行为，别再出现「重扫一次就好了」的幻觉）
+console.log('\n[8] iframe 重建后的旧 id');
+await fp.evalAsync(`
+  const old = document.getElementById('cross');
+  const fresh = document.createElement('iframe');
+  fresh.id = 'cross';
+  fresh.src = 'http://localhost:8099/dev/fixtures/frame-inner.html?r=' + Date.now();
+  old.replaceWith(fresh); // 换成新 frame 节点：frameId 一定变
+  await new Promise((r) => setTimeout(r, 1500));
+  return true;
+`);
+const staleRes = await pp.evalAsync(`
+  const { host } = window.__APP__;
+  const tool = host.tools.find((t) => t.name === 'browser_click');
+  try { return { ok: true, out: String(await tool.run({ id: ${JSON.stringify(crossBtn2)}, reason: 'e2e-stale' })) }; }
+  catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+`);
+ok('旧 id 报可读错误（不是裸的 No frame with id）', !staleRes.ok && /已经失效/.test(String(staleRes.error || '')), String(staleRes.error || staleRes.out).slice(0, 80));
+ok('错误里给出下一步：重新 browser_snapshot', /browser_snapshot/.test(String(staleRes.error || '')), String(staleRes.error || '').slice(0, 110));
+
+const snap3 = await pp.evalAsync(`
+  try { return String(await window.__APP__.host.snapshot('full')); }
+  catch (e) { return 'ERR: ' + String((e && e.message) || e); }
+`);
+const crossBtn3 = (() => {
+  const line = String(snap3).split('\n').find((l) => l.includes('跨域按钮'));
+  const m = line && /\[(e[a-z0-9]+_\d+_\d+)\]/.exec(line);
+  return m ? m[1] : null;
+})();
+ok('重建后重新快照拿到新 id（token 变了）', !!crossBtn3 && crossBtn3 !== crossBtn2, crossBtn3);
+const logBeforeRecover = (await logOf()).length;
+const recover = await pp.evalAsync(`
+  const { host } = window.__APP__;
+  const tool = host.tools.find((t) => t.name === 'browser_click');
+  try { return { ok: true, out: String(await tool.run({ id: ${JSON.stringify(crossBtn3)}, reason: 'e2e-recover' })) }; }
+  catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+`);
+await sleep(600);
+const logAfterRecover = await logOf();
+ok('用新 id 继续操作成功（页面日志为证）', recover.ok && logAfterRecover.length > logBeforeRecover, logAfterRecover.replace(/\n/g, ' | ').slice(-90));
 
 const panelErrors = await pp.evalAsync('return (window.__e2eErrors || []).slice(0, 5);');
 ok('运行期间侧栏页无未捕获异常', Array.isArray(panelErrors) && panelErrors.length === 0, (panelErrors || []).join(' | ').slice(0, 140));

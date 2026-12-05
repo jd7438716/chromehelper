@@ -3,14 +3,14 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-04（0.9.3：frame 重载自愈 + 交接文档刷新）。扩展版本 `0.9.3`。
+> 最后更新：2026-12-05（0.9.4：失效 id 的错误语义 + 页面手势〔双击/拖拽/悬停/右键/中键/长按/轨迹/滚轮/键盘/选区〕+ E2E 冷启动去抖 + 交接文档对齐）。扩展版本 `0.9.4`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
 
 ## 接手先看这 5 行
 
-- 当前版本 `0.9.2`，main 与 origin 同步；全部测试**实测绿**：137 单测 / 22 页面断言 / 27+17+23 三套 E2E
+- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：180 单测 / 57 页面断言 / 33+17+40 三套 E2E
 - 想改东西：先读 **第 4 节铁律**（5 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
 - 改完验证：`第 6 节` 三套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
 - 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
@@ -38,10 +38,12 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（纯逻辑四套，全部应绿）
+# 4. 验证没坏（纯逻辑五套，全部应绿：19 + 24 + 31 + 28 + 78 = 180）
 node dev/test-compact.mjs    # 19
 node dev/test-skills.mjs     # 24
 node dev/test-sessions.mjs   # 31
+node dev/test-agent.mjs      # 28
+node dev/test-host.mjs       # 78
 ```
 
 真浏览器端到端见第 6 节（需要额外起 Edge 实例）。
@@ -54,7 +56,9 @@ node dev/test-sessions.mjs   # 31
 sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里，不用 Service Worker）
   ├─ lib/host-chrome.js   浏览器工具 + 站点规则 + 动作分级（makeHost / authorize / classify）
   ├─ lib/page-fns.js      注入页面执行的函数（snapshotPage / elementMeta / clickElement /
-  │                       typeIntoElement / scrollPage）—— 必须自包含，见第 4 节铁律
+  │                       doubleClickElement / typeIntoElement / dragElement / mouseGestureElement /
+  │                       pressKeyOnElement / selectTextInElement / scrollPage）
+  │                       —— 必须自包含，见第 4 节铁律
   ├─ lib/agent.js         agent 循环（宿主无关，工具/审批/事件全注入）
   ├─ lib/deepseek.js      DeepSeek 客户端（Anthropic 端点流式 + REST 搜索/抓取）
   ├─ lib/skills.js        Skill 解析 / 合并 / 索引提示词
@@ -69,12 +73,12 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 | 想改什么 | 去哪 |
 |---|---|
 | 加/改浏览器工具 | `lib/host-chrome.js` → `makeHost()` 里的 `tools` 数组 |
-| 改风险判定 / 审批 | `lib/host-chrome.js` → `classify()`（L15）与 `authorize()`（L521） |
-| 页面侧能力（快照/点击） | `lib/page-fns.js`（注意铁律） |
+| 改风险判定 / 审批 | `lib/host-chrome.js` → `classify()`（L15）与 `authorize()`（L821） |
+| 页面侧能力（快照/点击/双击/拖拽/手势/键盘/选区） | `lib/page-fns.js`（注意铁律） |
 | 系统提示词 | `sidepanel.js` → `SYSTEM_AGENT`（L15） |
-| agent 循环 / 工具装配 | `sidepanel.js` → `buildTools()` L111、`runAgent()` L509 |
-| 上下文压缩 | `sidepanel.js` → `maybeCompact()` L482 + `lib/compact.js` |
-| 审批卡片 UI | `sidepanel.js` → `askApproval()` L376 |
+| agent 循环 / 工具装配 | `sidepanel.js` → `buildTools()` L112、`runAgent()` L517 |
+| 上下文压缩 | `sidepanel.js` → `maybeCompact()` L490 + `lib/compact.js` |
+| 审批卡片 UI | `sidepanel.js` → `askApproval()` L377 |
 | 跨域 frame 路由 | `lib/host-chrome.js` → `frameMap` / `frameOfElement()` / `rememberFrames()`（见 4.6） |
 | 会话导出 / 搜索 / 用量 | `lib/session-tools.js`（纯逻辑）+ `sidepanel.js` 的「会话列表」段 |
 
@@ -94,14 +98,21 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 
 ## 3. 已实现且已验证的能力
 
-- **Agent 模式**：9 个浏览器工具（snapshot/click/type/scroll/list_tabs/switch_tab/open_tab/close_tab/navigate）
-  + `web_search` / `read_url` / `load_skill`
+- **Agent 模式**：15 个浏览器工具（snapshot/click/double_click/hover/mouse/drag/type/press_key/select_text/
+  scroll/list_tabs/switch_tab/open_tab/close_tab/navigate）+ `web_search` / `read_url` / `load_skill`
 - **Chat 模式**：服务端联网搜索（`deepseek_web_search`，**免服务费**）
 - **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 2 个
 - **上下文压缩**：超 24k token 把旧轮次压成摘要注入 system
 - **会话**：导出 Markdown（单个/全部）、关键词搜索（标题+正文）、累计 token 与可选费用估算（0.7.0）
 - **消息级操作**（0.9.0）：每条消息可复制；用户消息可「编辑重发」（先确认，删掉其后内容并把文本放回输入框）；
   出错时提示条上带「重试」（摘掉失败的那条提问再发一次）；会话标题双击可改名
+- **页面手势**（0.9.4）：`browser_double_click` 派发两次 click（detail 1/2）+ 一次 dblclick；
+  `browser_drag` 合成 pointer/mouse 序列（pointerdown → N 步 pointermove → pointerup），
+  支持 `from`→`to` 或 `from`+`dx/dy`、可带 `modifiers`；`browser_hover` 悬停并回增量快照；
+  `browser_mouse` 覆盖右键/中键/长按/轨迹（circle/line）/元素滚轮；`browser_press_key` 发键盘事件；
+  `browser_select_text` 用 Selection API 选元素/词/区间。拖拽门禁同时看起点和终点、取更严的一档。
+  边界：原生 HTML5 拖放、原生右键菜单、原生中键开标签、原生滚轮滚动、Tab 移焦点都做不到
+  （合成事件只对页面自己的监听器生效；见第 4.6 与「已知无解」）
 - **安全**：三档权限（严格/标准/自动）+ 站点规则 + 四级动作分级（read/submit/payment/forbidden）+ 审批决策写进工具结果
 - **跨标签**：目标标签页是**显式状态**，`switch_tab({focus:false})` 后台接管不抢前台
 - **跨窗口**（0.5.0）：`list_tabs` 按窗口分组列出全部窗口并标出聚焦窗口；`switch_tab`/`open_tab`
@@ -166,15 +177,22 @@ function clickElement(id) { const el = resolveEl(id); ... }
 frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪个 frame 产出的」。
 
 - 快照链路：`host.snapshot()` → `callAllFrames()` 逐帧注入 → `rememberFrames()` 记下每帧产出的 id
-- 点击/输入/`authorize()` 读元信息时：`callTab(fn, args, tabId, frameOfElement(id))`，
-  即 `target: { tabId, frameIds: [frameId] }`
-- **新增任何「按 id 操作元素」的工具，都必须复用这条路由**，否则跨域元素会报"不在当前快照里"
+- 点击/输入/双击/`authorize()` 读元信息时统一走 `callElement(fn, id, 额外参数, tabId)`：
+  先 `frameOfElement(id)` 查表，再 `callTab(..., frameId)`，即 `target: { tabId, frameIds: [frameId] }`
+- 拖拽 / 区间选区这种**一次要两个 id** 的工具走 `callElements(fn, [from, to], 额外参数, tabId)`：要求两个 id
+  在同一个 frame；分属不同 frame 时在注入前就报错（坐标是 frame 局部的，中间移动跨不了 document）
+- 按键（`browser_press_key`）没有 id 时直接 `callTab` 打到主 frame，把事件发给当前焦点元素
+- **新增任何「按 id 操作元素」的工具，都必须复用 `callElement` / `callElements`**，否则跨域元素会报"不在当前快照里"
 - 路由表在 `switch_tab` / `open_tab` / `close_tab(目标)` / `navigate` 时清空（frameId 会变）
-- **frame 重载自愈**：iframe 自己刷新后 frameId 会变，旧映射直接打过去就是 `No frame with id N in tab …`。
-  现在 `callElement(fn, id, args, tabId)` 统一走这条：先按表打，报错像"frame 不存在"时
-  `relinkFrame()` 重新逐帧扫一遍把 id 找回来再试一次（只在出错时触发，正常路径零开销）
-- `authorize()` 读不到元信息时，**把底层真实原因写进 note**（以前被 `catch` 吞成"无法读取元素信息"，
+- **旧 id 失效要说清原因，不要硬试**：id 里的 `token` 是「产出它的那个隔离世界」的随机值
+  （`page-fns` 的 `reg.token`），只在自己的世界里合法；iframe 一旦重载，**重扫也扫不回来**。
+  （0.9.3 试过「重扫一次再拿旧 id 重试」，真浏览器实测旧 id 在新世界必不合法，纯属白扫，0.9.4 已改。）
+  `callElement()` 现在分两种情况：
+  · 路由表里没有这个 id（换过标签页/表被清过，但元素所在的世界可能还活着）→ `relinkFrame()` 补一次表，扫到了就打过去
+  · 打过去报 `No frame with id N` / `页面还没做过 snapshot` / `属于另一个页面/会话` → 抛「元素 X 已经失效（底层原因：…）+ 请重新 browser_snapshot」
+- `authorize()` 读不到元信息时，把这条真实原因写进 note（以前被 `catch` 吞成"无法读取元素信息"，
   排查时看不出是 frame 没了还是 id 过期）
+- `dev/e2e-frames.mjs` 第 8 节锁住了这个行为：iframe 换节点 → 旧 id 报可读错误 → 重新快照能继续
 
 顺带一条实测事实：在隔离世界里 `dispatchEvent` 出来的点击，**页面自己的监听器会收到**
 （跨域 frame 也一样），所以 `getBoundingClientRect` 不跨 frame 这件事不影响我们 ——
@@ -196,7 +214,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
    子帧元素行加 `[frame#N]` 前缀，头部给 `[frame#N] host（跨域/同源）` 索引
 4. 任一子帧首次快照返回全量时，整体退回全量（避免增量/全量混在一张快照里）
 5. 测试：`dev/fixtures/frames.html`（127.0.0.1 主页面 + `localhost` 跨域 + 二级跨域 + sandbox 框架）、
-   `dev/e2e-frames.mjs` 29 项断言（不调模型、免费），dom-test 增了 `ids` 与 `topOnly` 两条
+   `dev/e2e-frames.mjs` 33 项断言（不调模型、免费），dom-test 增了 `ids` 与 `topOnly` 两条
 
 ### ✅ 已完成（0.5.0，原 P1）· 跨窗口
 
@@ -233,23 +251,59 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
   确认后删掉其后内容、把文本放回输入框
 - **重试**：出错提示条上带「重试」，实现是"摘掉失败的那条提问再发一次"，避免历史里出现两条一样的用户消息
 - **重命名**：会话标题双击变输入框，Enter 保存 / Esc 取消 / 失焦保存
-- **补上核心单测**（这一项最重要）：`dev/test-agent.mjs` 28 项 + `dev/test-host.mjs` 35 项，
+- **补上核心单测**（这一项最重要）：`dev/test-agent.mjs` 28 项 + `dev/test-host.mjs` 35 项（0.9.4 已扩到 78），
   覆盖工具结果配对、审批拒绝与门禁说明注入、异常包装、MAX_STEPS、中止、
   动作分级、三档权限 × 站点规则组合、`{__err}` 还原、跨 frame 路由、快照合并与跳过计数
 - E2E：`e2e-edge` 23 项（+5：复制按钮、编辑重发确认、取消不删、重命名落库）；
   顺手修了「复用 profile 时上一轮失败的会话留在 messages 里导致假失败」——现在 E2E 会先清空 sessions
 
+### ✅ 已完成（0.9.4）· 页面手势（双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区）
+
+- **双击**（`page-fns.js` → `doubleClickElement`）：两次 pointerdown/up + 两次 click（`detail` 依次 1/2）
+  + 一次 `dblclick`（`detail: 2`）。文件管理、表格单元格、桌面式界面这类「双击打开/进入」的点法；
+  不要用连点两次 `browser_click` 代替（页面收不到 `dblclick`，也拿不到第二击的 `detail`）
+- **拖拽**（`page-fns.js` → `dragElement`）：pointerdown 在起点 → 按 `steps` 步插值派发 pointermove/
+  mousemove（落点元素由 `elementFromPoint` 决定）→ pointerup 在终点。先走 6px 越过常见拖拽启动阈值；
+  支持 `to`（终点元素）或 `dx/dy`（像素位移，滑块常用）、`modifiers`；终点会夹在视口内
+- **悬停**（`mouseGestureElement` action hover）：pointerover/mouseover/mouseenter/pointerenter + move；
+  host 等 450ms 后回增量快照，菜单/提示在同一个工具结果里就能看到
+- **右键 / 中键 / 长按**：右键 = 完整按下/抬起 + `contextmenu`（button 2）；中键 = 按下/抬起 + `auxclick`
+  （button 1）；长按 = `down` → 宿主等待 `holdMs`（默认 700ms）→ `up`，两个动作分两次注入
+- **轨迹手势**（gesture）：circle 绕元素中心、line 按 dx/dy，按 `steps` 插值逐点派发 pointermove；
+  落点元素同样用 `elementFromPoint` 找
+- **滚轮**（wheel）：派发 `wheel` 事件（deltaX/deltaY/times），并顺手滚动最近的可滚动祖先 ——
+  合成 wheel 不会触发浏览器的原生滚动，只能页面 JS 监听 + 容器 scrollBy 两条路
+- **键盘**（`pressKeyOnElement`）：keydown/keypress/keyup，带修饰键；键名归一化（Esc/Escape、Return/Enter、
+  Up/ArrowUp 等大小写都认）；焦点默认给当前活动元素，给了 id 就先 `focus()`
+- **选区**（`selectTextInElement`）：Selection API 选元素内容（element）、中心处一个词（word）、
+  两个元素之间的区间（range + to）。双击选词/Shift+点击这类原生行为做不出来，用 Range 得到同样的选区结果，
+  再补一个 `mouseup` 给监听选区的工具条
+- **工具**：`browser_hover`、`browser_mouse`、`browser_press_key`、`browser_select_text`；
+  `browser_press_key` 只在带 id 时按元素分级（Enter/Space 可能提交）；右键/中键/长按/轨迹/滚轮本身
+  不放行危险动作，不弹审批，真正危险的是后续 click
+- **路由**：新增 `callElements()`，两个 id 必须在同一个 frame；跨 frame 在注入前直接报错
+- **验证**：dom-test 57 项（双击 detail 序列、拖拽 down/move/up、修饰键、悬停、右键 contextmenu、
+  中键 auxclick、长按间隔、轨迹移动数、滚轮 delta 与容器滚动、键盘修饰键、三种选区、`{__err}`、序列化执行）；
+  `test-host.mjs` 78 项（同 frame 路由、跨 frame 拒绝、长按 down→up、键名归一化、工具数 15）；
+  `e2e-edge` 第 10/11 节 15 项用真 Edge 直接驱动 host（不调模型，页面日志为证）
+- **已知边界**：原生 HTML5 `draggable` / `dragstart` / `drop`（图片、文件拖放）由浏览器原生拖拽机制接管，
+  合成事件触发不了；依赖 `setPointerCapture` 的库可能拖不动；跨 iframe 拖拽不支持；原生右键菜单、
+  中键开新标签、原生滚轮滚动、Tab 移焦点、触摸手势（touchstart）都不在能力范围内
+
 ### ⬜ 未完成（按价值排序；都不是"坏掉"，是还没做）
 
 1. **真实站点实测**（最该做）：超复杂 DOM、广告/支付 SDK 层层嵌套、需要登录态的站点 —— 测试页覆盖不到，
    只能真人上手。发现的问题按第 8 节约定给可验证判据、补成 fixture。
-2. **CI**：137 单测 + 3 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
+2. **CI**：180 单测 + 3 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
    E2E 需要 Edge + `DEEPSEEK_API_KEY`，要么只本地跑，要么自托管 runner。
 3. **标签页分组（tab groups）**：未做，需加 `tabGroups` 权限（属于新能力，不是修 bug）。
 4. **全局快捷键**：`manifest` 没有 `commands` 字段，现在只能点工具栏图标开侧栏。
 5. **E2E 只抓未捕获异常，不抓 `console.error`**：有些失败只打到 console.error，看不见。
 6. **16px 图标偏糊**：32/48/128 已可接受；16px 可以单独画一版 3 叶简化图（按尺寸分别出图，不影响大图）。
-   候选：会话列表按时间分组/置顶、成本按模型分档估算、Skill 更新提示。
+
+### 候选（还没排期，想到就记这里）
+
+- 会话列表按时间分组/置顶、成本按模型分档估算、Skill 更新提示。
 
 ### P1 · 明确不做
 
@@ -262,6 +316,11 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 - 封闭 shadow root（`mode:"closed"`）：标准上从外部访问不到
 - 截图视觉兜底：DeepSeek 文本模型不适用
+- 原生 HTML5 拖放（`dragstart` / `drop` / 文件拖放）：合成事件触发不了浏览器原生拖拽机制
+- 跨 iframe 拖拽：合成坐标是 frame 局部的，中间移动不能跨 document；`from`/`to` 不同 frame 会直接报错
+- 原生鼠标/键盘行为：右键菜单、中键开新标签、原生滚轮滚动、Tab 移焦点、Enter 提交表单都出不来
+  （合成事件只对页面自己的监听器生效）
+- 触摸手势：只做了 pointer/mouse 事件，没做 `touchstart` / `touchmove` 系列（移动端页面不适用）
 
 ---
 
@@ -283,7 +342,7 @@ node dev/test-compact.mjs   # 19 项
 node dev/test-skills.mjs    # 24 项
 node dev/test-sessions.mjs  # 31 项：会话导出 markdown / 搜索 / 用量与费用估算
 node dev/test-agent.mjs     # 28 项：工具配对、审批拒绝、异常包装、最大步数、中止
-node dev/test-host.mjs      # 35 项：动作分级、三档×站点规则、错误还原、跨 frame 路由、快照合并
+node dev/test-host.mjs      # 78 项：动作分级、三档×站点规则、错误还原、跨 frame 路由、快照合并、id 失效处理、双击/拖拽/手势/键盘/选区门禁与路由
 ```
 
 ### 6.2 页面能力（改 page-fns.js 必跑）
@@ -291,12 +350,12 @@ node dev/test-host.mjs      # 35 项：动作分级、三档×站点规则、错
 ```bash
 node dev/serve.mjs          # 起了之后常驻
 # 浏览器打开 http://127.0.0.1:8099/dev/fixtures/dom-test.html
-# 应显示「22 通过，0 失败」
+# 应显示「57 通过，0 失败」
 ```
 
 这个页面会自己造 shadow root + 同源 iframe + 普通元素，并**模拟 `executeScript` 的序列化隔离**
 （`new Function(只保留源码)`）来验证注入函数是否自包含；最近还加了「快照返回 ids」和
-「topOnly 不重复扫同源 iframe」两条，守跨域帧改造的边界。
+「topOnly 不重复扫同源 iframe」两条，守跨域帧改造的边界；双击/拖拽/手势/键盘/选区段落盯住事件序列与 `{__err}` 约定。
 
 ### 6.3 真浏览器 E2E（最硬，改任何东西都建议跑）
 
@@ -309,16 +368,23 @@ node dev/build.mjs
 powershell -File dev/start-edge.ps1 -Fresh
 
 # c. 跑三套（都不需要再手动装扩展，脚本用 CDP Extensions.loadUnpacked 装载）
-node dev/e2e-frames.mjs 9333     # 跨域 iframe，29 项，不调模型（免费）
+node dev/e2e-frames.mjs 9333     # 跨域 iframe，33 项，不调模型（免费）
 node dev/e2e-windows.mjs 9333    # 跨窗口，17 项，不调模型（免费）
-node dev/e2e-edge.mjs 9333       # 模型端到端，23 项，key 从 .env 读
+node dev/e2e-edge.mjs 9333       # 模型端到端 + 双击/手势直驱，40 项，key 从 .env 读
 
 # d. 收尾
 taskkill /PID <pid> /T /F
 ```
 
-`e2e-edge` 的判据是目标页面自己记录的操作日志（`tab-a.html` 会记「输入框被写入」「按钮被点击」），
-不是模型的自述。`e2e-frames` 的判据同样来自页面：跨域 frame 里的操作会 `postMessage` 冒泡到顶层日志。
+`e2e-edge` 的判据是目标页面自己记录的操作日志（`tab-a.html` 会记「输入框被写入」「按钮被点击」
+「双击按钮被双击」「元素被拖到落点」「悬停菜单出现」「收到按键 Escape」「选中了 N 字」等），
+不是模型的自述；第 10/11 节直接驱动 host 跑双击/拖拽/悬停/右键/中键/长按/轨迹/滚轮/键盘/选区，
+不调模型、不花钱。`e2e-frames` 的判据同样来自页面：跨域 frame 里的操作会 `postMessage` 冒泡到顶层日志。
+
+> **跑出来一堆「在别的页面上」的失败？** 先看 `[3]` 那步有没有把夹具钉成操作目标。
+> Edge 首次运行/同步会在后台弹标签页并激活，把 `currentTabId` 抢走；三套脚本现在都显式调用
+> `browser_switch_tab({tabId, focus:true})` 钉住目标，`e2e-frames` 还会先清掉不属于夹具/扩展的标签页。
+> 清理顺序必须是「先开夹具，再关别的标签页」—— 关掉最后一个标签页会让整个 Edge 退出。
 
 > **不要再用 `--load-extension`**：Chrome 158 已移除；Edge 158 上名义可用，但复用 profile 时
 > 扩展会变成「已阻止」（`ERR_BLOCKED_BY_CLIENT`），症状是脚本报"扩展装了但被浏览器阻止运行"。
@@ -335,10 +401,10 @@ taskkill /PID <pid> /T /F
 ## 7. 当前状态快照
 
 ```
-commit      以 git log -1 为准（0.9.3：frame 重载自愈 + 交接文档刷新）
-version     0.9.3
-dist/       20 个文件，约 144 KB（含 icons/ 四张图）
-测试        19 + 24 + 31 + 28 + 35 = 137 单测；22 页面断言；29 跨域 frame；17 跨窗口；23 模型 E2E
+commit      以 git log -1 为准（0.9.4：失效 id 语义 + 页面手势 + E2E 冷启动去抖）
+version     0.9.4
+dist/       20 个文件，约 188 KB（含 icons/ 四张图）
+测试        19 + 24 + 31 + 28 + 78 = 180 单测；57 页面断言；33 跨域 frame；17 跨窗口；40 模型 E2E
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。
