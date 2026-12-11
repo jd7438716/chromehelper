@@ -1217,6 +1217,523 @@ console.log('\n[21] 文档：skill「合集」小节 / HANDOFF / README');
     handoff.indexOf('bili_collection') >= 0 && handoff.indexOf('youtube_collection') >= 0 && handoff.indexOf('30') >= 0);
   const readme = await readFile('README.md', 'utf8');
   ok('README 含两个合集工具', readme.indexOf('bili_collection') >= 0 && readme.indexOf('youtube_collection') >= 0);
+  // 上传兜底（AC8）：skill 必须先试上传兜底，两条路都失败时如实说「无法生成学习笔记」只给素材
+  ok('skill 写入上传兜底', skill.indexOf('上传兜底') >= 0);
+  ok('skill 写入「无法生成学习笔记」口径', skill.indexOf('无法生成学习笔记') >= 0);
+  ok('skill 写入「只给素材」口径', skill.indexOf('素材') >= 0);
+  ok('HANDOFF 记录上传兜底与 60MB 上限', handoff.indexOf('上传兜底') >= 0 && handoff.indexOf('60') >= 0);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [22] video_note：⚠️ 首行（AC2）+ 媒体身份不一致重取一次（AC3）
+ *      [23] AC1：三份 skill 的「视频内文字优先（硬规则）」同口径
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[22] video_note：⚠️ 首行 + 媒体身份重取');
+{
+  const G = 'https://rr1---sn-abc.googlevideo.com/videoplayback';
+  const FMT = [
+    { itag: 140, mimeType: 'audio/mp4; codecs="mp4a"', url: G + '?a=1', bitrate: 128000 },
+    { itag: 137, mimeType: 'video/mp4; codecs="avc1"', url: G + '?v=1', width: 1920, height: 1080, bitrate: 4000000 },
+  ];
+  const MEDIA_OK = { ok: true, videoId: ID, expiresInSeconds: '3600', formats: FMT };
+  // 11 位合法 id：确保走 identityOk 的「不一致」分支，而不是格式校验分支
+  const MEDIA_BAD = { ok: true, videoId: 'DIFFERENTID', expiresInSeconds: '3600', formats: FMT };
+  // ⚠️ = U+26A0 + U+FE0F（变体选择符不能丢）
+  const WARN = '⚠️ 视频内文字未取到，本次只能给素材笔记';
+  const U0 = `https://www.youtube.com/watch?v=${ID}`;
+
+  function videoHost(cfg = {}) {
+    const state = { saved: [], inject: [], sleeps: [], mediaCalls: 0, fetchCalls: [] };
+    const existing = [{ id: 7, status: 'complete', url: U0 }];
+    const chromeStub = {
+      tabs: {
+        query: async () => existing,
+        get: async (id) => existing.find((t) => t.id === id) || { id, status: 'complete', url: U0 },
+        create: async () => ({ id: 99 }),
+        update: async () => ({}),
+        remove: async () => {},
+      },
+      windows: { getLastFocused: async () => ({ id: 1 }), get: async () => ({ id: 1 }) },
+      scripting: {
+        executeScript: async (req) => {
+          const name = req.func && req.func.name;
+          state.inject.push({ name, arg: req.args && req.args[0], world: req.world });
+          if (name === 'youtubePlayer') {
+            // 故意不给 playability:'OK'：避免 captureYouTube 的空字幕 3 次重试 + 真等 800ms
+            // （既有 [19] 同口径）；tracks 空 + 有标题 = 确认无字幕 → 走 ASR（本次要测的链路）
+            return [{
+              result: {
+                ok: true, videoId: ID, title: 'T', channel: 'C', tracks: [], lengthSeconds: 60,
+                uploadDate: '2024-01-01', description: 'D',
+              },
+            }];
+          }
+          if (name === 'youtubeMedia') {
+            const seq = cfg.mediaSeq || [MEDIA_OK];
+            const item = seq[Math.min(state.mediaCalls, seq.length - 1)];
+            state.mediaCalls++;
+            return [{ result: item }];
+          }
+          return [{ result: { ok: true } }];
+        },
+      },
+      storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+    };
+    const s = {
+      console, URL, setTimeout, clearTimeout, AbortController, Date, chrome: chromeStub,
+      fetch: async (u, i) => {
+        const url = String(u);
+        state.fetchCalls.push({ u: url, method: (i && i.method) || 'GET' });
+        if (/\/v1\/transcribe$/.test(url)) {
+          if (cfg.transcribeStatus && cfg.transcribeStatus !== 202) {
+            return { ok: false, status: cfg.transcribeStatus, text: async () => 'boom' };
+          }
+          return { ok: true, status: 202, json: async () => ({ jobId: 'j' }) };
+        }
+        if (url.indexOf('/v1/jobs/') >= 0) {
+          return {
+            ok: true, status: 200,
+            json: async () => ({ status: 'done', language: 'zh', segments: [{ start: 0, end: 2, text: '语音一' }] }),
+          };
+        }
+        if (/\/v1\/ocr$/.test(url)) {
+          if (cfg.ocrStatus && cfg.ocrStatus !== 202) {
+            return { ok: false, status: cfg.ocrStatus, text: async () => 'boom' };
+          }
+          return { ok: true, status: 202, json: async () => ({ jobId: 'j' }) };
+        }
+        return { ok: true, status: 200, text: async () => '' };
+      },
+    };
+    s.globalThis = s;
+    vm.createContext(s);
+    for (const f of [videoCode, pageCode, hostCode]) vm.runInContext(f, s);
+    const host = s.CHROME_HOST.makeHost({
+      getDouyinBackend: () => ({ base: 'https://douyin-helper.xiaozhai.dev', token: 'T' }),
+      sleep: (ms) => { state.sleeps.push(Number(ms)); return Promise.resolve(); },
+      saveNote: (md, name) => state.saved.push({ md, name }),
+      onLog: () => {},
+    });
+    const run = async (n, input) => {
+      const t = host.tools.find((x) => x.name === n);
+      if (!t) throw new Error('工具未注册：' + n);
+      try { return { ok: true, out: await t.run(input || {}, {}) }; }
+      catch (err) { return { ok: false, msg: String((err && err.message) || err) }; }
+    };
+    return { state, run };
+  }
+
+  // A（AC3.1）：第 1 次身份不一致 → 等 1200ms 重取一次 → 成功
+  {
+    const env = videoHost({ mediaSeq: [MEDIA_BAD, MEDIA_OK] });
+    // ocr:false：本次只验逐字稿链路，避免 OCR 再造一次 media 注入
+    const r = await env.run('video_note', { url: U0, ocr: false });
+    ok('A 重取一次后成功（不抛错）', r.ok === true, r.ok ? '' : r.msg);
+    ok('A 摘要含「逐字稿：1 段」', r.ok && r.out.indexOf('逐字稿：1 段') >= 0, r.ok ? r.out.split('\n')[1] : '');
+    eq('A youtubeMedia 注入 2 次', env.state.mediaCalls, 2);
+    ok('A 重取前等了 1200ms', env.state.sleeps.indexOf(1200) >= 0, JSON.stringify(env.state.sleeps));
+    eq('A 笔记落盘 1 次', env.state.saved.length, 1);
+  }
+
+  // B（AC3.1 + AC3.3）：两次都不一致 → 抛错（fail-closed），只多给一次机会
+  // 用 video_transcript：它把 captureYouTubeMedia 的错误直接抛给用户；video_note 会兜成「逐字稿未取到」
+  {
+    const env = videoHost({ mediaSeq: [MEDIA_BAD] });
+    const r = await env.run('video_transcript', { url: U0 });
+    ok('B 两次都不一致 → 抛错', r.ok === false, r.ok ? r.out.split('\n')[0] : '');
+    ok('B 文案含「不一致」', !r.ok && r.msg.indexOf('不一致') >= 0, !r.ok ? r.msg : '');
+    ok('B 文案含「等页面加载完」', !r.ok && r.msg.indexOf('等页面加载完') >= 0, !r.ok ? r.msg : '');
+    eq('B 注入 2 次（重试上限 = 1）', env.state.mediaCalls, 2);
+    eq('B 未落盘', env.state.saved.length, 0);
+    eq('B 1200ms 恰一次', env.state.sleeps.filter((x) => x === 1200).length, 1);
+  }
+
+  // C（AC2 正例）：逐字稿与画面文字都失败 → 首行严格等于 ⚠️ 文案，笔记仍落盘
+  {
+    const env = videoHost({ mediaSeq: [MEDIA_OK], transcribeStatus: 500, ocrStatus: 500 });
+    const r = await env.run('video_note', { url: U0 });
+    ok('C 仍产出笔记（失败不中断）', r.ok === true, r.ok ? '' : r.msg);
+    eq('C 首行严格等于 ⚠️ 文案', r.ok ? r.out.split('\n')[0] : '', WARN);
+    eq('C 笔记仍落盘', env.state.saved.length, 1);
+    const md = (env.state.saved[0] || {}).md || '';
+    ok('C md 含「逐字稿未取到：」', md.indexOf('逐字稿未取到：') >= 0);
+    ok('C md 含「画面文字未取到：」', md.indexOf('画面文字未取到：') >= 0);
+  }
+
+  // D（AC2 反例）：有逐字稿 → 首行不得出现 ⚠️
+  {
+    const env = videoHost({ mediaSeq: [MEDIA_OK], ocrStatus: 500 });
+    const r = await env.run('video_note', { url: U0 });
+    const first = r.ok ? r.out.split('\n')[0] : r.msg;
+    ok('D 首行不含 ⚠️', r.ok && first.indexOf('⚠️') < 0, first);
+    ok('D 摘要含「逐字稿：1 段」', r.ok && r.out.indexOf('逐字稿：1 段') >= 0);
+  }
+
+  // E（AC2.3 静态单源）：文案只写一次；警示函数恰好 4 个调用点
+  {
+    eq('E ⚠️ 文案在 lib/host-chrome.js 只出现 1 次', hostCode.split(WARN).length - 1, 1);
+    eq('E withVideoTextWarning( 恰好 4 个调用点', hostCode.split('withVideoTextWarning(').length - 1, 4);
+  }
+
+  // F（AC3.3）：mismatch 原句逐字保留 + 追加「等页面加载完」
+  {
+    const t = V.errorText('mismatch');
+    ok('F 保留原句「页面返回的视频与请求的不一致」', t.indexOf('页面返回的视频与请求的不一致') >= 0);
+    ok('F 追加「等页面加载完」', t.indexOf('等页面加载完') >= 0);
+  }
+}
+
+console.log('\n[23] AC1：三份 skill「视频内文字优先（硬规则）」同口径');
+{
+  const skills = ['skills/youtube-to-markdown.md', 'skills/bilibili-to-markdown.md', 'skills/douyin-to-markdown.md'];
+  for (const f of skills) {
+    const s = await readFile(f, 'utf8');
+    ok(f + ' 含「## 视频内文字优先（硬规则）」', s.indexOf('## 视频内文字优先（硬规则）') >= 0);
+    for (const w of ['MUST NOT', 'MAY', '外链网页', '搜索结果', '公开报道', '评论区',
+      '无法生成学习笔记：视频内文字未取到', '## 外部资料（非视频内容）', '非视频内容', '来源 URL']) {
+      ok(f + ' 含「' + w + '」', s.indexOf(w) >= 0);
+    }
+  }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [24]–[28] 上传兜底（直链 403 / 出网受限 → 扩展取字节 → POST /v1/upload → 同一套轮询）
+ * 桩：googlevideo 直链 206 分块；/v1/transcribe 403；/v1/upload 202；/v1/jobs/* done。
+ * must: vm 沙箱要注入 FormData / Blob / File（否则宿主会走 upload-unsupported）
+ * ════════════════════════════════════════════════════════════════════════════ */
+
+/** 伪 headers：只有 get(key)（大小写不敏感） */
+const vHdrs = (obj) => ({
+  get(k) {
+    const kk = String(k || '').toLowerCase();
+    return Object.prototype.hasOwnProperty.call(obj, kk) ? obj[kk] : null;
+  },
+});
+
+/** 206 分块响应：n 字节 + content-range total */
+const vMedia206 = (n, total, ct) => ({
+  ok: true,
+  status: 206,
+  headers: vHdrs({
+    'content-range': 'bytes 0-' + (n - 1) + '/' + (total === undefined ? n : total),
+    'content-type': ct || 'audio/mp4',
+  }),
+  arrayBuffer: async () => new Uint8Array(n).buffer,
+});
+
+/** JSON 响应（无 arrayBuffer：被误当媒体读时会炸，正好暴露接线错） */
+const vJson = (status, obj) => ({
+  ok: status < 400,
+  status,
+  headers: vHdrs({ 'content-type': 'application/json' }),
+  text: async () => JSON.stringify(obj || {}),
+  json: async () => (obj || {}),
+});
+
+/**
+ * YouTube 宿主桩（单条视频链路）：player 无字幕 / media 有音频直链 / transcribe 403。
+ * cfg: token / base / player / media / mediaFetch / fetchImpl / ids / listId
+ */
+function ytVideoHost(cfg = {}) {
+  const state = { inject: [], fetchCalls: [], sleeps: [], saved: [], created: [] };
+  const TOKEN = cfg.token === undefined ? 'TOKEN' : cfg.token;
+  const BASE = cfg.base || 'https://backend.example';
+  const PL = 'PLabcdefghij';
+  const LST = 'https://www.youtube.com/playlist?list=' + PL;
+  const AUDIO = 'https://rr1---sn-x.googlevideo.com/videoplayback?a=1&itag=140';
+  const existing = cfg.existingTabs || [{ id: 1, status: 'complete', url: 'https://www.youtube.com/watch?v=' + ID }];
+  const chromeStub = {
+    tabs: {
+      query: async () => existing,
+      get: async (id) => {
+        const hit = existing.find((t) => t.id === id);
+        if (hit) return hit;
+        const made = state.created.find((c) => c.id === id);
+        return made ? { id: id, status: 'complete', url: made.url } : { id: id, status: 'complete', url: LST };
+      },
+      create: async (o) => { const id = 100 + state.created.length; state.created.push({ id: id, url: (o && o.url) || '' }); return { id: id }; },
+      update: async () => ({}),
+      remove: async () => {},
+    },
+    windows: { getLastFocused: async () => ({ id: 1 }), get: async () => ({ id: 1 }) },
+    scripting: {
+      executeScript: async (req) => {
+        const name = req.func && req.func.name;
+        state.inject.push({ name: name, arg: req.args && req.args[0] });
+        if (name === 'youtubePlaylistIds') {
+          return [{ result: {
+            ok: true, ids: (cfg.ids || []).slice(), scanned: 1, atEnd: false, noNewRounds: 0, reason: '轮次上限',
+            listId: cfg.listId === undefined ? PL : cfg.listId, listIds: cfg.listIds || [PL],
+          } }];
+        }
+        if (name === 'youtubePlayer') {
+          return [{ result: cfg.player || {
+            ok: true, playability: 'OK', title: 'T', channel: 'C', tracks: [], lengthSeconds: 60,
+            uploadDate: '2024-01-01', description: 'D',
+          } }];
+        }
+        if (name === 'youtubeMedia') {
+          return [{ result: cfg.media || {
+            ok: true, videoId: ID, expiresInSeconds: '3600',
+            formats: [{ itag: 140, mimeType: 'audio/mp4; codecs="mp4a.40.2"', url: AUDIO, bitrate: 128000 }],
+          } }];
+        }
+        if (name === 'youtubeCaptionText') {
+          return [{ result: { ok: true, text: '<transcript><text start="0">hi</text></transcript>' } }];
+        }
+        return [{ result: { ok: true } }];
+      },
+    },
+    storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+  };
+  const fetchImpl = cfg.fetchImpl || (async (u, i, st) => {
+    const url = String(u);
+    if (url.indexOf('googlevideo.com') >= 0) return cfg.mediaFetch ? cfg.mediaFetch(url, i || {}, st) : vMedia206(100);
+    if (url.indexOf('/v1/transcribe') >= 0) return vJson(403, { detail: 'Network is unreachable' });
+    if (url.indexOf('/v1/upload') >= 0) return vJson(202, { jobId: 'job-1' });
+    if (url.indexOf('/v1/jobs/') >= 0) {
+      return vJson(200, {
+        status: 'done', language: 'zh',
+        segments: [{ start: 0, text: 'hello' }, { start: 2, text: 'world' }],
+      });
+    }
+    return { ok: true, status: 200, text: async () => '', json: async () => ({}), headers: vHdrs({}) };
+  });
+  let vnow = 1700000000000;
+  const FakeDate = class extends Date { static now() { return vnow; } };
+  const s = {
+    console, URL, setTimeout, clearTimeout, AbortController, Date: FakeDate,
+    chrome: chromeStub, FormData, Blob, File, Uint8Array,
+    fetch: async (u, i) => {
+      const r = await fetchImpl(u, i || {}, state);
+      state.fetchCalls.push({ u: String(u), i: i || {}, r: r });
+      return r;
+    },
+  };
+  s.globalThis = s;
+  vm.createContext(s);
+  for (const f of [videoCode, pageCode, hostCode]) vm.runInContext(f, s);
+  const host = s.CHROME_HOST.makeHost({
+    getDouyinBackend: () => ({ base: BASE, token: TOKEN }),
+    sleep: (ms) => { state.sleeps.push(ms); vnow += Number(ms) || 0; return Promise.resolve(); },
+    now: () => vnow,
+    saveNote: (md, name) => state.saved.push({ md: md, name: name }),
+    onLog: () => {},
+  });
+  const of = (kw) => state.fetchCalls.filter((c) => c.u.indexOf(kw) >= 0);
+  return {
+    host: host, state: state, BASE: BASE, TOKEN: TOKEN, AUDIO: AUDIO, PL: PL,
+    tool: (n) => host.tools.find((t) => t.name === n),
+    calls: of,
+  };
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [24] 纯函数：触发判定 / Range 头 / Content-Range / 上限 / 文案 / 失败拼接（AC1/AC2/AC6）
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[24] 纯函数：上传兜底判定 / Range / Content-Range / 上限 / 文案 / 拼接');
+{
+  eq('403 + 取流失败 → 兜底', V.uploadFallbackEligible(403, 'YouTube 直链可能绑定 IP，服务端取流失败：…'), true);
+  eq('400/404/410/422 无文本 → 兜底',
+    [400, 404, 410, 422].map((n) => V.uploadFallbackEligible(n, '')), [true, true, true, true]);
+  eq('5xx + Network is unreachable → 兜底', V.uploadFallbackEligible(503, '后端出错（5xx）：Network is unreachable'), true);
+  eq('5xx + download failed / ECONNRESET → 兜底', V.uploadFallbackEligible(502, 'download failed: ECONNRESET'), true);
+  eq('job-failed（取流失败文案）→ 兜底', V.uploadFallbackEligible('job-failed', 'YouTube 直链可能绑定 IP，服务端取流失败'), true);
+  eq('401 不兜底（即使 reason 里有取流失败字样）', V.uploadFallbackEligible(401, '…服务端取流失败…'), false);
+  eq('429 不兜底', V.uploadFallbackEligible(429, '后端限流（429）'), false);
+  eq('超时不兜底', V.uploadFallbackEligible('timeout', '转写超时：等待超过预算'), false);
+  eq('no-audio 不兜底', V.uploadFallbackEligible(0, V.errorText('no-audio')), false);
+  eq('blocked-domain 不兜底', V.uploadFallbackEligible(0, V.errorText('blocked-domain')), false);
+  eq('防递归：reason 已含「上传兜底」→ false', V.uploadFallbackEligible(403, 'x；上传兜底也失败：y'), false);
+  eq('range 头（0 / 8MiB / 负 offset）',
+    [V.uploadRangeHeader(0), V.uploadRangeHeader(8388608), V.uploadRangeHeader(-5)],
+    ['bytes=0-8388607', 'bytes=8388608-16777215', 'bytes=0-8388607']);
+  eq('content-range 总量（206 / 416 两种写法）',
+    [V.parseContentRangeTotal('bytes 0-8388607/62914560'), V.parseContentRangeTotal('bytes */62914560')],
+    [62914560, 62914560]);
+  eq('content-range 未知/乱码 → null',
+    [V.parseContentRangeTotal('bytes 0-1/*'), V.parseContentRangeTotal(''), V.parseContentRangeTotal(null)],
+    [null, null, null]);
+  eq('/0 是合法数字（不当成无效）', V.parseContentRangeTotal('bytes 0-0/0'), 0);
+  eq('上限边界（60MiB 含 / +1 / null / 空串）',
+    [V.uploadOverLimit(62914560), V.uploadOverLimit(62914561), V.uploadOverLimit(null), V.uploadOverLimit('')],
+    [false, true, false, false]);
+  eq('超限文案逐字', V.errorText('upload-too-large'), '音频过大（>60MB），请改用字幕或代理');
+  ok('401/413/404/429/500/0 各自映射不同',
+    /401/.test(V.mapUploadError(401, '')) && /音频过大/.test(V.mapUploadError(413, ''))
+    && /没有上传接口/.test(V.mapUploadError(404, '')) && /限流/.test(V.mapUploadError(429, ''))
+    && /5xx/.test(V.mapUploadError(500, '')) && /连不上后端/.test(V.mapUploadError(0, '')));
+  ok('detail 压空白且截断（不回显原文、不含换行）', (() => {
+    const t = V.mapUploadError(500, 'a\n\nb' + 'x'.repeat(400));
+    return t.indexOf('a b') > 0 && t.indexOf('\n') < 0 && t.length < 300;
+  })());
+  eq('失败拼接', V.withUploadFailure('A', 'B'), 'A；上传兜底也失败：B');
+  eq('只有原错误 → 不追加', V.withUploadFailure('A', ''), 'A');
+  eq('只有兜底错误', V.withUploadFailure('', 'B'), '上传兜底也失败：B');
+  eq('两者都空 → 通用失败文案', V.withUploadFailure('', ''), V.errorText('upload-failed'));
+  eq('幂等：不叠第二层后缀', V.withUploadFailure('A；上传兜底也失败：B', 'C'), 'A；上传兜底也失败：B');
+  eq('导出常量', [V.UPLOAD_MAX_BYTES, V.UPLOAD_CHUNK_BYTES, V.UPLOAD_FILE_NAME, V.UPLOAD_LANG],
+    [62914560, 8388608, 'audio.m4a', 'zh']);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [25] video_transcript：直链 403 → 扩展取字节 + multipart 上传 → 同一套轮询（AC1/AC2/AC3/AC5）
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[25] video_transcript：403 → Range 取字节 → POST /v1/upload → /v1/jobs 轮询');
+{
+  const env = ytVideoHost();
+  const r = await env.tool('video_transcript').run({ url: ID }, {});
+  const names = env.state.inject.map((x) => x.name);
+  ok('注入 youtubePlayer 与 youtubeMedia',
+    names.indexOf('youtubePlayer') >= 0 && names.indexOf('youtubeMedia') >= 0, names.join(','));
+  eq('/v1/transcribe 只 1 次', env.calls('/v1/transcribe').length, 1);
+  eq('/v1/upload 只 1 次', env.calls('/v1/upload').length, 1);
+  const up = env.calls('/v1/upload')[0];
+  ok('上传 URL = BASE + /v1/upload', !!up && up.u === env.BASE + '/v1/upload', up && up.u);
+  eq('上传方法 POST', up.i.method, 'POST');
+  eq('Bearer 只在 authorization 头', up.i.headers.authorization, 'Bearer ' + env.TOKEN);
+  ok('不手写 content-type（boundary 交给浏览器）',
+    !Object.keys(up.i.headers || {}).some((k) => k.toLowerCase() === 'content-type'), Object.keys(up.i.headers || {}).join(','));
+  const fd = up.i.body;
+  ok('multipart 字段 file(audio.m4a, size>0) + lang=zh',
+    !!fd && typeof fd.get === 'function' && fd.get('lang') === 'zh' && !!fd.get('file')
+      && fd.get('file').name === 'audio.m4a' && fd.get('file').size > 0,
+    fd && typeof fd.get === 'function' ? String((fd.get('file') || {}).name) + '/' + String((fd.get('file') || {}).size) : 'no-formdata');
+  const media = env.calls('googlevideo.com');
+  ok('取字节：Range 头 + credentials:omit',
+    media.length === 1 && media[0].i.credentials === 'omit'
+      && /^bytes=0-\d+$/.test(String((media[0].i.headers || {}).Range || (media[0].i.headers || {}).range || '')),
+    JSON.stringify(media[0] && media[0].i && media[0].i.headers));
+  ok('轮询 /v1/jobs/job-1', env.calls('/v1/jobs/job-1').length >= 1);
+  ok('返回含「逐字稿：共 2 段」与「来源：asr」',
+    /逐字稿：共 2 段/.test(r) && /来源：asr/.test(r), r.split('\n').slice(0, 4).join(' | '));
+  ok('无任何 URL 含 token', env.state.fetchCalls.every((c) => c.u.indexOf(env.TOKEN) < 0));
+  ok('token 只出现在 authorization 头（URL / body 都没有）',
+    env.state.fetchCalls.every((c) => {
+      const h = JSON.stringify(c.i.headers || {}).split('Bearer ' + env.TOKEN).join('');
+      return h.indexOf(env.TOKEN) < 0 && String(c.i.body || '').indexOf(env.TOKEN) < 0;
+    }));
+  // 主路径不变：有字幕 → 零 ASR / 零上传 / 零 googlevideo
+  const env2 = ytVideoHost({
+    player: {
+      ok: true, playability: 'OK', title: 'T', channel: 'C', lengthSeconds: 60,
+      tracks: [{ lang: 'en', kind: '', baseUrl: 'https://www.youtube.com/api/timedtext?v=' + ID }],
+    },
+  });
+  await env2.tool('video_transcript').run({ url: ID }, {});
+  ok('有字幕 → 零 /v1/*、零 googlevideo',
+    env2.state.fetchCalls.every((c) => c.u.indexOf('/v1/') < 0 && c.u.indexOf('googlevideo.com') < 0),
+    env2.state.fetchCalls.map((c) => c.u).join(' | '));
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [26] 超限与空（AC2）：Content-Range total > 60MiB → 逐字文案且零 upload；0 字节 → upload-empty
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[26] 超限与空：>60MB 直接放弃 / 0 字节报空');
+{
+  const env = ytVideoHost({ mediaFetch: () => vMedia206(8, 62914561) });
+  await env.tool('video_note').run({ url: ID }, {});
+  const md = env.state.saved[0].md;
+  ok('md 含逐字超限文案', md.indexOf('音频过大（>60MB），请改用字幕或代理') >= 0);
+  ok('md 保留原错误（取流失败）', md.indexOf('服务端取流失败') >= 0);
+  eq('超限 → 零 upload', env.calls('/v1/upload').length, 0);
+  eq('超限 → 只 1 次 googlevideo（total 已触顶即放弃）', env.calls('googlevideo.com').length, 1);
+
+  const env2 = ytVideoHost({ mediaFetch: () => vMedia206(0, 0) });
+  await env2.tool('video_note').run({ url: ID }, {});
+  const md2 = env2.state.saved[0].md;
+  ok('0 字节 → 「取到的音频是空的」', md2.indexOf('取到的音频是空的') >= 0);
+  eq('0 字节 → 零 upload', env2.calls('/v1/upload').length, 0);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [27] video_note：202 → 轮询 → 笔记形状与直链 ASR 完全一致（AC4）
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[27] video_note：兜底成功后笔记形状不变（## 逐字稿 / asr 标记 / 2 段 / 摘要）');
+{
+  const env = ytVideoHost();
+  const out = await env.tool('video_note').run({ url: ID }, {});
+  eq('saveNote 恰好 1 次', env.state.saved.length, 1);
+  const md = env.state.saved[0].md;
+  ok('含 ## 逐字稿', md.indexOf('## 逐字稿') >= 0);
+  ok('frontmatter asr 标记',
+    md.indexOf('caption_type: "asr"') >= 0 && md.indexOf('transcript_source: "youtube-asr"') >= 0);
+  ok('两段 [m:ss](…&t=Ns) 锚点',
+    (md.match(/^\[\d+:\d\d\]\(https:\/\/www\.youtube\.com\/watch\?v=[^)]*&t=\d+s\)/gm) || []).length === 2,
+    String((md.match(/^\[/gm) || []).length) + ' 行以 [ 开头');
+  ok('摘要行「逐字稿：2 段」', /逐字稿：2 段/.test(out), out.split('\n').filter((l) => l.indexOf('逐字稿') >= 0).join(' | '));
+  ok('md 不含 token', md.indexOf(env.TOKEN) < 0);
+  ok('不新增 frontmatter 键（segment_count 仍是整数分段数）', /segment_count: 2/.test(md));
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [28] 映射 / 退化 / 合集关闭 / 泄露（AC1/AC5/AC6/AC7）
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[28] 失败映射（401/413/404）/ Range 退化整段 GET / 合集不兜底 / token 不泄露');
+{
+  const uploadFailsWith = (status) => {
+    const env = ytVideoHost({
+      fetchImpl: async (u) => {
+        const url = String(u);
+        if (url.indexOf('googlevideo.com') >= 0) return vMedia206(100);
+        if (url.indexOf('/v1/transcribe') >= 0) return vJson(403, { detail: 'Network is unreachable' });
+        if (url.indexOf('/v1/upload') >= 0) return vJson(status, { detail: 'nope' });
+        return { ok: true, status: 200, text: async () => '', json: async () => ({}), headers: vHdrs({}) };
+      },
+    });
+    return env;
+  };
+
+  {
+    const env = uploadFailsWith(401);
+    await env.tool('video_note').run({ url: ID }, {});
+    const md = env.state.saved[0].md;
+    ok('401 → 上传兜底认证失败（401）', md.indexOf('上传兜底认证失败（401）') >= 0);
+    ok('401 → 仍保留原错误片段', md.indexOf('服务端取流失败') >= 0);
+    eq('401 → 只有 1 次 upload（不重试）', env.calls('/v1/upload').length, 1);
+  }
+  {
+    const env = uploadFailsWith(413);
+    await env.tool('video_note').run({ url: ID }, {});
+    ok('413 → 音频过大 / 改用字幕或代理', env.state.saved[0].md.indexOf('音频过大') >= 0);
+  }
+  {
+    const env = uploadFailsWith(404);
+    await env.tool('video_note').run({ url: ID }, {});
+    ok('404 → 没有上传接口（可能未部署 /v1/upload）', env.state.saved[0].md.indexOf('没有上传接口') >= 0);
+  }
+
+  // Range 失败 → 整段 GET 一次（Range 头消失，请求数 +1），最终仍上传 1 次
+  {
+    let n = 0;
+    const env = ytVideoHost({ mediaFetch: () => { n++; return n === 1 ? vJson(500, {}) : vMedia206(100); } });
+    await env.tool('video_transcript').run({ url: ID }, {});
+    const media = env.calls('googlevideo.com');
+    eq('Range 失败 → 媒体请求 2 次（1 次 Range + 1 次整段）', media.length, 2);
+    ok('第 2 次没有 Range 头', !(media[1].i.headers && (media[1].i.headers.Range || media[1].i.headers.range)));
+    ok('两次都 credentials:omit', media.every((c) => c.i.credentials === 'omit'));
+    eq('退化后仍只 upload 1 次', env.calls('/v1/upload').length, 1);
+  }
+
+  // 合集（AC5）：显式关兜底 → 直链 403 也不出现 /v1/upload，也不取 googlevideo 字节
+  {
+    const env = ytVideoHost({ ids: [ID] });
+    await env.tool('youtube_collection').run({ url: 'https://www.youtube.com/playlist?list=' + env.PL }, {});
+    eq('合集 → 零 /v1/upload', env.calls('/v1/upload').length, 0);
+    eq('合集 → 零 googlevideo 取字节', env.calls('googlevideo.com').length, 0);
+    ok('合集 → 直链 403 仍写进正文（原因不吞）',
+      env.state.saved.length === 1 && env.state.saved[0].md.indexOf('服务端取流失败') >= 0,
+      env.state.saved.length ? env.state.saved[0].md.slice(0, 0) : 'no md');
+  }
+
+  // token 不泄露（整组复核）
+  {
+    const env = ytVideoHost();
+    await env.tool('video_note').run({ url: ID }, {});
+    ok('所有 URL 不含 token', env.state.fetchCalls.every((c) => c.u.indexOf(env.TOKEN) < 0));
+    ok('笔记与返回值不含 token',
+      env.state.saved[0].md.indexOf(env.TOKEN) < 0 && String(env.state.saved[0].name).indexOf(env.TOKEN) < 0);
+  }
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
