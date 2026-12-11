@@ -32,9 +32,19 @@
   // 上下文预算：估算值超过它就压缩较早的历史
   const COMPACT_BUDGET = 24000;
 
+  // std: STD-002 | 项目内部运行期契约（AGENT 全局导出 / stopReason 取值）| 续跑次数与续跑提示统一引用 AGENT.*，此处只放两条结束提示
+  // std: STD-006 | OWASP Top 10 2021 A03（注入）| 固定文案，只经 appendNotice → textContent 输出，不拼 HTML
+  const STUCK_NOTICE = '已停止：同一调用连续失败两次，换个办法试试（也可以告诉我页面现在是什么状态）。';
+  const MAX_STEPS_NOTICE = '这一轮的步数用完了，已暂停（回复「继续」我接着做）。';
+
   // ───────────── 状态 ─────────────
+  // 抖音逐字稿的两个设置项（spec AC1）：backend 有线上默认值，token 默认空 = 未配置。
+  // std: STD-039 | Chrome Extensions storage API（MV3, chrome.storage.local）| 与既有 settings 同存 local，不写 sync
   const S = {
-    settings: { apiKey: '', model: 'deepseek-flash', mode: 'agent', thinking: true, maxTokens: 4096, permission: 'standard' },
+    settings: {
+      apiKey: '', model: 'deepseek-flash', mode: 'agent', thinking: true, maxTokens: 4096, permission: 'standard',
+      douyinBackend: 'https://douyin-helper.xiaozhai.dev', douyinToken: '',
+    },
     sessions: [],
     currentId: null,
     skills: { custom: [], disabled: [] },
@@ -73,6 +83,8 @@
     if (!S.sessions.length) createSession();
     if (!S.currentId || !S.sessions.find((s) => s.id === S.currentId)) S.currentId = S.sessions[0].id;
   }
+  // 本机持久化唯一出口：只写 chrome.storage.local（不写 sync，避免凭据跟账号跨设备）
+  // std: STD-039 | Chrome Extensions storage API（MV3, chrome.storage.local）| settings 深合并读、save({settings}) 写
   const save = (part) => chrome.storage.local.set(part);
 
   function createSession() {
@@ -110,6 +122,9 @@
     onLog: (e) => { if (e && e.text) appendNotice(e.text, e.level); },
     // video_note 用：把生成的 Markdown 当作下载导出（同会话导出那条通道，不新增权限）
     saveNote: (text, filename) => downloadText(text, filename),
+    // 抖音逐字稿用：每次调用都读当前设置（不缓存），token 变化只影响下一次调用
+    // std: STD-046 | 项目分层约定 | 宿主不直接读 storage；配置由 UI 注入
+    getDouyinBackend: () => ({ base: S.settings.douyinBackend, token: S.settings.douyinToken }),
   });
 
   function buildTools() {
@@ -518,22 +533,43 @@
   }
 
   async function runAgent(session, controller) {
+    // std: STD-003 | RFC 2119 / RFC 8174（规范性关键词）| 「最多 3 次」按硬约束执行；stuck / end_turn 一律不续跑
     await maybeCompact(session, controller);
 
-    const res = await AGENT.runTurn({
-      apiKey: S.settings.apiKey,
-      model: S.settings.model,
-      system: systemForAgent(session),
-      history: session.messages,
-      tools: buildTools(),
-      callModel: (req, onEvent) => DS.collect({ ...req, maxTokens: S.settings.maxTokens }, onEvent),
-      onEvent: handleEvent,
-      authorize: (tu) => host.authorize(tu),
-      signal: controller.signal,
-      thinking: S.settings.thinking,
-    });
-    session.messages = res.messages;
-    if (res.usage) lastUsage = res.usage;
+    let res = null;
+    const total = { input: 0, output: 0 };
+
+    for (let cont = 0; ; cont++) {
+      res = await AGENT.runTurn({
+        apiKey: S.settings.apiKey,
+        model: S.settings.model,
+        system: systemForAgent(session), // 每轮重算：续跑前可能刚压缩过 summary
+        history: session.messages,
+        tools: buildTools(),
+        callModel: (req, onEvent) => DS.collect({ ...req, maxTokens: S.settings.maxTokens }, onEvent),
+        onEvent: handleEvent,
+        authorize: (tu) => host.authorize(tu),
+        signal: controller.signal,
+        thinking: S.settings.thinking,
+      });
+
+      session.messages = res.messages; // 每轮都以本轮结果覆盖（最终保留最后一轮）
+      if (res.usage) {
+        total.input += res.usage.input || 0;
+        total.output += res.usage.output || 0;
+      }
+
+      if (res.stopReason !== 'max_steps') break; // 只有「步数用尽」才续跑
+      if (cont >= AGENT.MAX_CONTINUATIONS) break; // 续跑次数用满，交给 runTurn 提示用户
+      if (controller.signal.aborted) throw new Error('已停止'); // 用户点了停止就不再发起新请求
+
+      // std: STD-004 | Chrome storage 会话结构兼容 | 只追加 {role:'user', content:<string>}，不新增顶层字段
+      session.messages.push({ role: 'user', content: AGENT.CONTINUE_PROMPT });
+      await maybeCompact(session, controller); // 未超预算时零网络开销
+    }
+
+    if (total.input || total.output) lastUsage = total; // usage 跨轮累计
+    return res.stopReason; // 由 runTurn 在重渲染之后按 stopReason 出提示
   }
 
   async function runTurn(text) {
@@ -562,12 +598,16 @@
     currentAbort = controller;
 
     try {
+      let stopReason = '';
       if (S.settings.mode === 'chat') await runChat(session, controller);
-      else await runAgent(session, controller);
+      else stopReason = await runAgent(session, controller);
       session.updatedAt = Date.now();
       finalizeLive();
       renderTranscript(session.messages);
       renderSessions();
+      // std: STD-002 | stopReason 消费方必须显式分支 | 提示放在 renderTranscript 之后，否则会被重渲染冲掉
+      if (stopReason === "stuck") appendNotice(STUCK_NOTICE, 'warn');
+      else if (stopReason === "max_steps") appendNotice(MAX_STEPS_NOTICE, 'warn');
       if (lastUsage) SESSION_TOOLS.addUsage(session, lastUsage);
       renderUsage();
       setStatus(lastUsage ? `tokens ↑${lastUsage.input ?? 0} ↓${lastUsage.output ?? 0}` : '');
@@ -779,6 +819,17 @@
     $('#cfgPerm').value = S.settings.permission || 'standard';
     $('#cfgPriceIn').value = S.settings.priceIn != null ? S.settings.priceIn : '';
     $('#cfgPriceOut').value = S.settings.priceOut != null ? S.settings.priceOut : '';
+    // 抖音逐字稿配置：token 永不回填完整值，只回填「已保存（前 6 位）」掩码占位（brief 未决：只显示前 6 位），
+    // 防肩窥与无意提交；要停用逐字稿勾「清除已保存的 token」再保存（AC1 要求留空不覆盖）。
+    // std: STD-006 | OWASP Top 10 2021 A02 | 凭据不回填完整值、不进 DOM value
+    const dyBase = S.settings.douyinBackend || 'https://douyin-helper.xiaozhai.dev';
+    $('#cfgDouyinBackend').value = dyBase;
+    const dyTok = String(S.settings.douyinToken || '');
+    const dyTokEl = $('#cfgDouyinToken');
+    dyTokEl.value = '';
+    dyTokEl.placeholder = dyTok ? `已保存（前 6 位：${dyTok.slice(0, 6)}）` : '未配置（逐字稿需要）';
+    $('#cfgDouyinClear').checked = false;
+    $('#cfgDouyinErr').hidden = true;
     renderRules();
     $('#settings').showModal();
   }
@@ -794,6 +845,27 @@
     const pout = $('#cfgPriceOut').value.trim();
     S.settings.priceIn = pin === '' ? null : Math.max(0, Number(pin) || 0);
     S.settings.priceOut = pout === '' ? null : Math.max(0, Number(pout) || 0);
+    // 抖音逐字稿后端：非法地址拦在落盘之前（不留半套配置）；token 留空 / 含掩码点 → 保留旧值
+    // std: STD-005 | OWASP ASVS 4.0.3 V9 | 只允许 https 或 loopback http；保存与调用双校验
+    const dyBaseInput = $('#cfgDouyinBackend').value.trim() || 'https://douyin-helper.xiaozhai.dev';
+    const dyErrEl = $('#cfgDouyinErr');
+    const dyBaseOk = typeof DOUYIN !== 'undefined' && DOUYIN.isAllowedBackend
+      ? DOUYIN.isAllowedBackend(dyBaseInput)
+      : true; // DOUYIN 未加载（理论上不会）：降级为不校验但不能崩
+    if (!dyBaseOk) {
+      dyErrEl.textContent = '后端地址不合法：只允许 https:// 或 http://127.0.0.1 / http://localhost。';
+      dyErrEl.hidden = false;
+      return;
+    }
+    dyErrEl.hidden = true;
+    S.settings.douyinBackend = typeof DOUYIN !== 'undefined' && DOUYIN.normalizeBase
+      ? (DOUYIN.normalizeBase(dyBaseInput) || dyBaseInput)
+      : dyBaseInput;
+    // token：勾「清除」是唯一置空路径（AC1：留空 = 保留旧值，避免误清）；输入非空且不含掩码点则覆盖
+    // std: STD-008 | GDPR 2016/679 目的限定 + 可撤回 | 用户可随时清除 token 终止逐字稿
+    const dyTokInput = $('#cfgDouyinToken').value.trim();
+    if ($('#cfgDouyinClear').checked) S.settings.douyinToken = '';
+    else if (dyTokInput && dyTokInput.indexOf('•') < 0) S.settings.douyinToken = dyTokInput;
     const key = $('#cfgKey').value.trim();
     if (key && !key.includes('•')) S.settings.apiKey = key;
     modePill.textContent = S.settings.mode === 'chat' ? 'Chat' : 'Agent';

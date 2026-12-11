@@ -1,0 +1,515 @@
+// dev/test-douyin.mjs — 抖音纯函数层（lib/douyin.js）单测
+// 用法: node dev/test-douyin.mjs
+//
+// 只覆盖纯函数层（AC1 / AC7）：链接与分享口令识别、SSR 宽容归一、笔记组装、文件名、失败语义。
+// 页面注入与工具层由各任务完成标准里的 node -e 片段验证（不联网、不依赖真实站点）。
+// std: STD-014 | 项目测试口径（测试即契约）| vm.createContext 载入 classic script + eq/ok + process.exit(失败即非 0)
+// std: STD-011 | CommonMark 0.30 + GFM | [6] 断言 frontmatter 恰好两条 ---、三节、独立 --- 行被消掉
+// std: STD-012 | Obsidian 笔记约定（项目事实标准 lib/video.js#buildNote）| [6]/[7] 断言 six 必填字段与 <标题> - <id>.md
+// std: STD-015 | YAML 1.2（仅双引号标量子集）| [7] 断言 yamlQuote 转义引号与换行
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+
+const code = await readFile('lib/douyin.js', 'utf8');
+// 沙箱只给 console / URL —— 纯函数层不许引用任何宿主对象（AC3 硬要求）
+const sandbox = { console, URL };
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(code, sandbox);
+const D = sandbox.DOUYIN;
+if (!D) throw new Error('lib/douyin.js 没挂载 g.DOUYIN');
+
+let pass = 0, fail = 0;
+const eq = (name, got, want) => {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (ok) { pass++; console.log('  ✓ ' + name); }
+  else { fail++; console.log('  ✗ ' + name + '\n      got:  ' + JSON.stringify(got) + '\n      want: ' + JSON.stringify(want)); }
+};
+const ok = (name, cond, extra) => {
+  if (cond) { pass++; console.log('  ✓ ' + name + (extra ? '  → ' + extra : '')); }
+  else { fail++; console.log('  ✗ ' + name + (extra ? '  → ' + extra : '')); }
+};
+
+const ID = '7300000000000000001'; // 19 位
+const ID2 = '7300000000000000002';
+
+console.log('\n[1] 链接 / 裸 id 识别（只认 19–20 位数字）');
+{
+  eq('标准视频链接', D.awemeId(`https://www.douyin.com/video/${ID}`), ID);
+  eq('note 链接', D.awemeId(`https://www.douyin.com/note/${ID}`), ID);
+  eq('带查询串', D.awemeId(`https://www.douyin.com/video/${ID}?previous_page=app_code_link`), ID);
+  eq('modal_id 查询参数', D.awemeId(`https://www.douyin.com/discover?modal_id=${ID}`), ID);
+  eq('iesdouyin 分享页', D.awemeId(`https://www.iesdouyin.com/share/video/${ID}/`), ID);
+  eq('裸 id', D.awemeId(ID), ID);
+  eq('前后空格', D.awemeId(`  ${ID}  `), ID);
+  eq('短 id 不误认', D.awemeId('https://www.douyin.com/video/123'), null);
+  eq('非抖音域名', D.awemeId(`https://example.com/video/${ID}`), null);
+  eq('空输入', D.awemeId(''), null);
+  eq('undefined', D.awemeId(undefined), null);
+  eq('短链离线认不出 id', D.awemeId('https://v.douyin.com/iRNBho6u/'), null);
+  ok('isDouyinUrl 接受 douyin / v / iesdouyin', ['https://www.douyin.com/', 'https://v.douyin.com/x', 'https://www.iesdouyin.com/share/video/1'].every(D.isDouyinUrl));
+  ok('isDouyinUrl 拒绝仿冒域名', !D.isDouyinUrl('https://douyin.com.evil.example/x') && !D.isDouyinUrl('https://youtube.com/'));
+  eq('parseShare 标准链接', D.parseShare(`https://www.douyin.com/video/${ID}`).kind, 'video-url');
+  eq('parseShare 标准链接带出 id', D.parseShare(`https://www.douyin.com/video/${ID}`).awemeId, ID);
+  eq('parseShare 非抖音 → none', D.parseShare('https://example.com/x').kind, 'none');
+  eq('parseShare 空输入 → none', D.parseShare('').kind, 'none');
+}
+
+console.log('\n[2] 短链与分享口令（只离线识别，不联网）');
+{
+  eq('短链 shortCode', D.shortCode('https://v.douyin.com/iRNBho6u/'), 'iRNBho6u');
+  eq('短链 parseShare.kind', D.parseShare('https://v.douyin.com/iRNBho6u/').kind, 'short-url');
+  eq('短链 parseShare.shortCode', D.parseShare('https://v.douyin.com/iRNBho6u/').shortCode, 'iRNBho6u');
+  eq('短链 parseShare.awemeId 为空', D.parseShare('https://v.douyin.com/iRNBho6u/').awemeId, null);
+  eq('标准链接没有 shortCode', D.shortCode(`https://www.douyin.com/video/${ID}`), null);
+
+  const share = '7.43 复制打开抖音，看看【某某的作品】这个真的好看 https://v.douyin.com/iRNBho6u/ 复制此链接，打开Dou音搜索，直接观看视频！';
+  const p1 = D.parseShare(share);
+  eq('分享口令 kind', p1.kind, 'share-text');
+  eq('分享口令抠出短码', p1.shortCode, 'iRNBho6u');
+  eq('分享口令抠出链接', p1.url, 'https://v.douyin.com/iRNBho6u/');
+
+  const share2 = `看看这条 https://www.douyin.com/video/${ID} 很有意思`;
+  eq('分享口令里带标准链接 → share-text', D.parseShare(share2).kind, 'share-text');
+  eq('分享口令里带标准链接 → 带出 id', D.parseShare(share2).awemeId, ID);
+
+  eq('shareUrl 取第一条抖音链接（跳过非抖音）', D.shareUrl(`见 https://example.com/a 和 https://www.douyin.com/video/${ID}`), `https://www.douyin.com/video/${ID}`);
+  eq('shareUrl 只有非抖音链接 → null', D.shareUrl('https://example.com/video/1'), null);
+  eq('没有协议头的短链也认', D.shareUrl('v.douyin.com/iRNBho6u/ 复制打开'), 'https://v.douyin.com/iRNBho6u/');
+  eq('链接紧贴中文时只留 ASCII URL', D.parseShare('https://v.douyin.com/iRNBho6u/复制此链接').url, 'https://v.douyin.com/iRNBho6u/');
+  eq('标准链接后紧贴中文时只留 URL', D.parseShare(`看看这个https://www.douyin.com/video/${ID}很有意思`).url, `https://www.douyin.com/video/${ID}`);
+}
+
+console.log('\n[3] 宽容归一：字段改名（aweme_id→awemeId / desc→caption / statistics→stats）');
+{
+  const raw = {
+    routerData: {
+      loaderData: {
+        page: {
+          videoInfoRes: {
+            item_list: [{
+              awemeId: ID,
+              caption: '这是文案 #话题甲 #话题乙',
+              stats: { digg_count: '1.2万', comment_count: 345, share_count: 12, collect_count: '3,456', play_count: '10万' },
+              author: { nickname: '作者甲', uid: 'u-1' },
+              create_time: 1700000000,
+            }],
+          },
+        },
+      },
+    },
+  };
+  const n = D.normalizeInfo(raw);
+  eq('改名后仍拿到 id', n.awemeId, ID);
+  eq('改名后仍拿到文案', n.title, '这是文案 #话题甲 #话题乙');
+  eq('作者昵称', n.author, '作者甲');
+  eq('作者 id', n.authorId, 'u-1');
+  eq('秒级时间戳 → YYYY-MM-DD（东八区，不受机器时区影响）', n.createTime, '2023-11-15');
+  eq('"1.2万" → 12000', n.stats.digg, 12000);
+  eq('数字字符串', n.stats.comment, 345);
+  eq('"3,456" → 3456', n.stats.collect, 3456);
+  eq('"10万" → 100000', n.stats.play, 100000);
+  eq('从文案里抠话题', n.tags, ['话题甲', '话题乙']);
+  eq('没有图片 → video', n.type, 'video');
+
+  // 封面是视频的，不是图文作品（F-4：不许凭 cover 判 image）
+  // 夹具域用白名单内真实 CDN（A5：AC2 的图片白名单与 example.com 不能共存）
+  const coverOnly = D.normalizeInfo({ aweme_id: ID2, desc: '带封面的视频', cover: { url_list: ['https://p3-sign.douyinpic.com/c.jpg'] } });
+  eq('只有 cover → type 仍是 video', coverOnly.type, 'video');
+  eq('只有 cover → images 为空', coverOnly.images, []);
+
+  const flat = D.normalizeInfo({ aweme_id: ID2, desc: '扁平 raw', statistics: { digg_count: 7 } });
+  eq('扁平 raw 直接可用', flat.title, '扁平 raw');
+  eq('扁平 raw 统计', flat.stats.digg, 7);
+  eq('formatCount 万级', D.formatCount(12345), '1.2 万');
+  eq('formatCount 个位', D.formatCount(7), '7');
+  eq('formatCount 非法值', D.formatCount('abc'), '0');
+}
+
+console.log('\n[3b] 页面可见 DOM 富提取的话题承接：raw.tags（字符串数组）');
+{
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | 页面可控话题文本：去 #、去尾部「展开」、去重、非字符串忽略
+  const a = D.normalizeInfo({ aweme_id: ID2, tags: ['甲', '乙'], desc: 'x' });
+  eq('raw.tags 直接承接', a.tags, ['甲', '乙']);
+  const b = D.normalizeInfo({ aweme_id: ID2, tags: ['#甲', '甲'], desc: '' });
+  eq('去 # + 去重', b.tags, ['甲']);
+  const c = D.normalizeInfo({ aweme_id: ID2, tags: ['展开'], desc: '' });
+  eq('纯按钮词不算话题', c.tags, []);
+  const d = D.normalizeInfo({ aweme_id: ID2, tags: [1, null, '丙'], desc: '' });
+  eq('非字符串元素忽略且不抛错', d.tags, ['丙']);
+  const e = D.normalizeInfo({
+    aweme_id: ID2,
+    tags: ['页面话题'],
+    text_extra: [{ hashtag_name: 'SSR话题' }],
+    desc: '#文案话题',
+  });
+  eq('src.tags 与 SSR text_extra 并存去重', e.tags, ['页面话题', 'SSR话题']);
+}
+
+console.log('\n[4] 宽容归一：字段缺失 / 脏输入都不抛错');
+{
+  const empty = D.normalizeInfo(null);
+  eq('null → 空 id', empty.awemeId, '');
+  eq('null → 统计全 0', empty.stats, { play: 0, digg: 0, comment: 0, share: 0, collect: 0 });
+  ok('字符串不抛错', (() => { try { D.normalizeInfo('not an object'); return true; } catch (_) { return false; } })());
+  ok('数组不抛错', (() => { try { D.normalizeInfo([1, 2, 3]); return true; } catch (_) { return false; } })());
+  ok('深嵌套无 aweme 对象不抛错', (() => { try { return D.normalizeInfo({ a: { b: { c: { d: 1 } } } }).awemeId === ''; } catch (_) { return false; } })());
+  eq('只有 desc 时 title 有值、id 为空', [D.normalizeInfo({ desc: '只有文案' }).title, D.normalizeInfo({ desc: '只有文案' }).awemeId], ['只有文案', '']);
+
+  const cyclic = { desc: '循环引用', aweme_id: ID };
+  cyclic.self = cyclic;
+  ok('循环引用不抛错', (() => { try { return D.findAweme(cyclic).aweme_id === ID; } catch (_) { return false; } })());
+
+  const long = D.normalizeInfo({ aweme_id: ID, desc: 'x'.repeat(9000) });
+  eq('超长文案截断到 4000', long.title.length, 4000);
+  eq('缺 statistics 时全 0', D.normalizeInfo({ aweme_id: ID, desc: 'x' }).stats.digg, 0);
+  // F-V3：平台没给统计 ≠ 平台是 0 —— 两者在笔记里必须能区分
+  eq('缺 statistics → statsKnown=false', D.normalizeInfo({ aweme_id: ID, desc: 'x' }).statsKnown, false);
+  eq('页面给了 statistics（哪怕 0）→ statsKnown=true', D.normalizeInfo({ aweme_id: ID, desc: 'x', statistics: { digg_count: 0 } }).statsKnown, true);
+  eq('findAweme 在非对象上返回 null', D.findAweme(null), null);
+
+  const comments = D.normalizeComments([
+    { text: '第一条', author: '甲', likes: 3 },
+    { content: '第二条', nickname: '乙', like_count: '1.1万' },
+    null,
+    { text: '   ' },
+    { text: '第一条', author: '甲', likes: 3 },
+    '纯字符串评论',
+  ]);
+  eq('评论归一：丢弃空条目、按 author+text 去重', comments.length, 3);
+  eq('评论作者', comments[0].author, '甲');
+  eq('评论点赞数换算', comments[1].likes, 11000);
+  eq('字符串评论也有 text', comments[2].text, '纯字符串评论');
+  eq('非数组输入 → []', D.normalizeComments('nope'), []);
+}
+
+console.log('\n[5] 图文作品：images[] → http(s) 列表 + type=image');
+{
+  const raw = {
+    aweme_detail: {
+      aweme_id: ID,
+      desc: '图文作品文案',
+      images: [
+        { url_list: ['https://p3-sign.douyinpic.com/a.jpg', 'https://p3-sign.douyinpic.com/a.jpg'] },
+        'https://p26.byteimg.com/b.jpg',
+        { display_image: { url_list: ['https://v3.bytecdn.cn/c.jpg'] } },
+        { url_list: ['ftp://not-http/x.jpg'] },
+      ],
+      statistics: { digg_count: 10 },
+    },
+  };
+  const n = D.normalizeInfo(raw);
+  eq('type 标 image', n.type, 'image');
+  eq('图片去重后 3 张', n.images.length, 3);
+  ok('图片全是 http(s)', n.images.every((u) => /^https?:\/\//.test(u)), n.images.join(' | '));
+  eq('非 http(s) 被丢弃', n.images.includes('ftp://not-http/x.jpg'), false);
+
+  const post = D.normalizeInfo({ aweme_id: ID2, desc: '新版图文', image_post_info: { images: [{ url_list: ['https://p9.douyinpic.com/z.jpg'] }] } });
+  eq('image_post_info.images 也认', post.images, ['https://p9.douyinpic.com/z.jpg']);
+  eq('image_post_info 的 type', post.type, 'image');
+}
+
+console.log('\n[5-img] 图片白名单 / 封面优先级 / 去重保序（AC1 / AC2）');
+{
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | 主机名点分段后缀匹配；伪造域/非 http(s) 必须拒绝
+  const GOOD = 'https://p3-sign.douyinpic.com/a.jpg';
+  const GOOD2 = 'https://p26.byteimg.com/b.jpg';
+  ok('isAllowedImageUrl 是导出函数', typeof D.isAllowedImageUrl === 'function');
+  ok('放行 douyinpic.com 子域', D.isAllowedImageUrl(GOOD));
+  ok('放行 douyinpic.com 裸域', D.isAllowedImageUrl('https://douyinpic.com/x.jpg'));
+  ok('放行 byteimg.com 子域', D.isAllowedImageUrl(GOOD2));
+  ok('放行 bytecdn.cn / com / net', ['https://v3.bytecdn.cn/x', 'https://v1.bytecdn.com/y', 'https://v6.bytecdn.net/z'].every(D.isAllowedImageUrl));
+  ok('放行 douyin.com 及其子域', ['https://douyin.com/x.jpg', 'https://www.douyin.com/y.jpg'].every(D.isAllowedImageUrl));
+  ok('拒绝 ftp:', !D.isAllowedImageUrl('ftp://p3.douyinpic.com/a.jpg'));
+  ok('拒绝 javascript:', !D.isAllowedImageUrl('javascript:alert(1)'));
+  ok('拒绝 data:', !D.isAllowedImageUrl('data:image/png;base64,AAAA'));
+  ok('拒绝外域 example.com', !D.isAllowedImageUrl('https://example.com/a.jpg'));
+  ok('拒绝 douyinpic.com.evil.example（点分段后缀，不是子串）', !D.isAllowedImageUrl('https://douyinpic.com.evil.example/a.jpg'));
+  ok('拒绝 notbytecdn.com', !D.isAllowedImageUrl('https://notbytecdn.com/a.jpg'));
+  ok('拒绝 bytecdn.attacker.example', !D.isAllowedImageUrl('https://bytecdn.attacker.example/a.jpg'));
+  ok('空值/非法串不抛错且为 false', !D.isAllowedImageUrl('') && !D.isAllowedImageUrl(undefined) && !D.isAllowedImageUrl('nope'));
+
+  // normalizeInfo：images 只留白名单、按 URL 去重保序
+  const n = D.normalizeInfo({
+    aweme_id: ID,
+    desc: '图文',
+    images: [
+      { url_list: [GOOD] },
+      'https://example.com/evil.jpg',
+      { url_list: ['javascript:alert(1)'] },
+      GOOD,
+      { url_list: [GOOD2] },
+    ],
+  });
+  eq('images 只留白名单并去重保序', n.images, [GOOD, GOOD2]);
+  ok('images 不含外域', !n.images.some((u) => /example\.com/.test(u)));
+
+  // 封面优先级：origin_cover > cover > video.origin_cover > video.cover > video.dynamic_cover > video_cover
+  const pri = (extra) => D.normalizeInfo(Object.assign({ aweme_id: ID, desc: 'x' }, extra)).cover;
+  eq('origin_cover 优先', pri({ origin_cover: { url_list: [GOOD] }, cover: { url_list: [GOOD2] } }), GOOD);
+  eq('没有 origin_cover 时用 cover', pri({ cover: { url_list: [GOOD2] } }), GOOD2);
+  eq('再退 video.origin_cover', pri({ video: { origin_cover: { url_list: [GOOD] }, cover: { url_list: [GOOD2] } } }), GOOD);
+  eq('再退 video.cover', pri({ video: { cover: { url_list: [GOOD2] } } }), GOOD2);
+  eq('再退 video.dynamic_cover', pri({ video: { dynamic_cover: { url_list: [GOOD] } } }), GOOD);
+  eq('最后退 video_cover', pri({ video_cover: { url_list: [GOOD2] } }), GOOD2);
+  eq('封面全是外域 → 空串（不编造）', pri({ origin_cover: { url_list: ['https://example.com/c.jpg'] } }), '');
+  eq('无封面 → 空串', pri({}), '');
+  const coverImg = D.normalizeInfo({ aweme_id: ID, desc: '图集', images: [{ url_list: [GOOD] }], cover: { url_list: [GOOD2] } });
+  eq('图集作品：封面不回退到 images[0]', coverImg.cover, GOOD2);
+  eq('只有封面不从 images 借位 → type 仍 video', D.normalizeInfo({ aweme_id: ID, desc: 'x', cover: { url_list: [GOOD] } }).type, 'video');
+}
+
+console.log('\n[4-cmt] 评论字段：likeCount / timeText / 顺序 / 去重（AC4.5 / AC5）');
+{
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | 评论时间压单行、截 40 字符
+  const cs = D.normalizeComments([
+    { author: '甲', text: '第一条', like_count: 3, timeText: '3天前' },
+    { author: '甲', text: '第一条', like_count: 3, timeText: '3天前' }, // 去重
+    { author: '乙', text: '第二条', likes: 0 },
+  ]);
+  eq('去重后 2 条', cs.length, 2);
+  eq('顺序 = 输入顺序（不按点赞重排）', cs.map((c) => c.author), ['甲', '乙']);
+  eq('likeCount 数值与 likes 等值', [cs[0].likeCount, cs[0].likes], [3, 3]);
+  eq('timeText 取输入别名', cs[0].timeText, '3天前');
+  eq('无时间 → timeText 空串', cs[1].timeText, '');
+  eq('无赞 → likeCount 0', cs[1].likeCount, 0);
+  eq('每条都带 likeCount / timeText 键', cs.every((c) => 'likeCount' in c && 'timeText' in c), true);
+
+  const fromTime = D.normalizeComments([{ author: '丙', text: 'x', time: '2 小时前' }]);
+  eq('只有 time 时派生 timeText', fromTime[0].timeText, '2 小时前');
+  const longT = D.normalizeComments([{ author: '丁', text: 'y', timeText: 'x'.repeat(60) }]);
+  eq('timeText 截到 40 字符', longT[0].timeText.length, 40);
+  const multiline = D.normalizeComments([{ author: '戊', text: 'z', timeText: '昨天\r\n 12:00' }]);
+  eq('timeText 压成单行', multiline[0].timeText, '昨天 12:00');
+
+  const md = D.buildNote(D.normalizeInfo({ aweme_id: ID, desc: '评论时间' }), cs, { fetchedAt: '2026-12-11' });
+  ok('评论行把时间并入赞数括号', md.includes('- **甲**（赞 3 · 3天前）：第一条'), '评论行');
+  ok('无时间的评论行与旧版一致', md.includes('- **乙**：第二条'));
+}
+
+
+console.log('\n[6] 笔记组装：frontmatter + 文案/话题/数据 + 可选评论（AC7）');
+{
+  const info = D.normalizeInfo({
+    aweme_id: ID,
+    desc: '正文第一段\n---\n第二段 #手作',
+    author: { nickname: '作者甲', uid: 'u-1' },
+    create_time: 1700000000,
+    statistics: { digg_count: 12000, comment_count: 345, collect_count: 7, share_count: 12, play_count: 100000 },
+    music: { title: '背景音乐' },
+  });
+  const md = D.buildNote(info, [], { url: `https://www.douyin.com/video/${ID}`, fetchedAt: '2026-12-11' });
+  ok('frontmatter 起止（恰好两条 ---）', md.startsWith('---\n') && md.split('\n').filter((l) => l === '---').length === 2);
+  ok('frontmatter title', md.includes('title: "正文第一段 — 第二段 #手作"'));
+  ok('frontmatter author', md.includes('author: "作者甲"'));
+  ok('frontmatter url', md.includes(`url: "https://www.douyin.com/video/${ID}"`));
+  ok('frontmatter aweme_id', md.includes(`aweme_id: "${ID}"`));
+  ok('frontmatter fetched', md.includes('fetched: "2026-12-11"'));
+  ok('frontmatter source', md.includes('source: "douyin-page"'));
+  ok('frontmatter create_time / music', md.includes('create_time: "2023-11-15"') && md.includes('music: "背景音乐"'));
+  ok('frontmatter 统计', md.includes('play_count: 100000') && md.includes('like_count: 12000'));
+  ok('正文标题', md.includes('# 正文第一段 — 第二段 #手作'));
+  ok('三节都在', md.includes('## 文案') && md.includes('## 话题') && md.includes('## 数据'));
+  ok('文案保留多行', md.includes('正文第一段') && md.includes('第二段 #手作'));
+  ok('文案里的独立 --- 被消掉', !/\n---\n第二段/.test(md));
+  const badAuthor = D.buildNote(D.normalizeInfo({ aweme_id: ID, desc: 'x', author: { nickname: 'a\n---\nb' } }), [], {});
+  ok('作者名里的换行/--- 不会在正文造出假分隔线', badAuthor.split('\n').filter((l) => l === '---').length === 2);
+  ok('话题用 #tag', md.includes('- #手作'));
+  ok('数据行含播放/点赞/评论/收藏/分享', /播放：10 万 · 点赞：1\.2 万 · 评论：345 · 收藏：7 · 分享：12/.test(md));
+  ok('没评论时不出现 ## 评论', !md.includes('## 评论'));
+
+  const withComments = D.buildNote(info, [{ author: '甲', text: '写得真好\n第二行', likes: 3 }, { author: '乙', text: '同意', likes: 0 }], { fetchedAt: '2026-12-11' });
+  ok('有评论时出现 ## 评论', withComments.includes('## 评论'));
+  ok('评论作者加粗 + 赞数', withComments.includes('- **甲**（赞 3）：写得真好 第二行'));
+  ok('无赞评论不写赞数', withComments.includes('- **乙**：同意'));
+  ok('comment_count 是平台评论数', withComments.includes('comment_count: 345'));
+  ok('实际收集条数单独记录', withComments.includes('comments_collected: 2'));
+
+  const noDesc = D.buildNote(D.normalizeInfo({ aweme_id: ID2 }), [], {});
+  ok('无文案写占位', noDesc.includes('（无文案）'));
+  ok('无话题写占位', noDesc.includes('（无话题）'));
+  ok('无标题时用 id 兜底', noDesc.includes(`抖音 ${ID2}`));
+
+  // F-V3：没取到互动数据时不许写成 0（0 是"平台确实 0 赞"，会误导人）
+  ok('统计未知写「未取到」', noDesc.includes('播放：未取到'), '数据节');
+  ok('统计未知不冒充 0', !noDesc.includes('播放：0') && !noDesc.includes('play_count: 0') && !noDesc.includes('like_count: 0'));
+  ok('统计未知时 frontmatter 标 stats_known: false', noDesc.includes('stats_known: false'));
+  // F-V4：fetched 默认按东八区取当天（宿主不再传 UTC 日期）
+  const cstToday = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  ok('未传 fetchedAt 时按东八区取当天', noDesc.includes(`fetched: "${cstToday}"`), cstToday);
+}
+
+console.log('\n[6-img] 笔记图片小节：frontmatter cover / image_count + ## 图片 三分支（AC3）');
+{
+  // std: STD-012 | Obsidian 笔记约定（项目事实标准）| 单 frontmatter、二级小节、正文纯文本
+  // std: STD-011 | CommonMark 0.30 + GFM | ![图片 N](url) / ![封面](url) 为合法 inline image
+  const A = 'https://p3-sign.douyinpic.com/a.jpg';
+  const B = 'https://p26.byteimg.com/b.jpg';
+
+  // ① 图集：逐行 ![图片 N](url)
+  const gallery = D.normalizeInfo({
+    aweme_id: ID,
+    desc: '图集作品 #手作',
+    images: [{ url_list: [A] }, { url_list: [B] }],
+    cover: { url_list: [A] },
+    statistics: { digg_count: 1 },
+  });
+  const g = D.buildNote(gallery, [], { fetchedAt: '2026-12-11' });
+  ok('frontmatter 恒写 cover', g.includes(`cover: "${A}"`), 'cover 行');
+  ok('frontmatter 恒写 image_count', /^image_count: 2$/m.test(g), 'image_count 行');
+  ok('cover / image_count 紧跟 type 行之后', (() => {
+    const ls = g.split('\n');
+    const at = ls.findIndex((l) => l.startsWith('type: '));
+    return at >= 0 && ls[at + 1].startsWith('cover: ') && ls[at + 2].startsWith('image_count: ');
+  })(), 'frontmatter 行序');
+  ok('## 图片 在 ## 话题 之后、## 数据 之前',
+    g.indexOf('## 话题') < g.indexOf('## 图片') && g.indexOf('## 图片') < g.indexOf('## 数据'),
+    `${g.indexOf('## 话题')} < ${g.indexOf('## 图片')} < ${g.indexOf('## 数据')}`);
+  ok('图集逐行 ![图片 N](url)', g.includes(`![图片 1](${A})`) && g.includes(`![图片 2](${B})`));
+  ok('图集分支不再写旧「图片 N：url」纯文本', !/图片 \d+：http/.test(g));
+
+  // ② 只有封面：一行 ![封面](url)，image_count 0
+  const coverOnly = D.normalizeInfo({ aweme_id: ID2, desc: '只有封面的视频', cover: { url_list: [B] }, statistics: { digg_count: 2 } });
+  const c = D.buildNote(coverOnly, [], { fetchedAt: '2026-12-11' });
+  ok('仅封面 → 一行 ![封面](url)', c.includes(`![封面](${B})`));
+  ok('仅封面 → 不再逐张列图片', !/!\[图片 1\]/.test(c));
+  ok('仅封面 → image_count: 0', /^image_count: 0$/m.test(c), 'image_count 行');
+  ok('仅封面 → 图片节不含「未提供图片」', !c.includes('（页面未提供图片）'));
+
+  // ③ 都没有：占位 + cover "" + image_count 0
+  const none = D.buildNote(D.normalizeInfo({ aweme_id: ID2, desc: '无图作品' }), [], { fetchedAt: '2026-12-11' });
+  ok('都没有 → （页面未提供图片）', none.includes('（页面未提供图片）'));
+  ok('都没有 → cover 写空串', none.includes('cover: ""'));
+  ok('都没有 → image_count: 0', /^image_count: 0$/m.test(none));
+  ok('都没有 → 正文不含图片行', !none.includes('!['));
+
+  // ④ 三分支互斥：同一份笔记里只出现一种
+  ok('图集笔记里没有「未提供图片」占位', !g.includes('（页面未提供图片）'));
+  ok('图集笔记里没有 ![封面]', !g.includes('![封面]'));
+
+  // ⑤ URL 里的空格 / 尖括号被百分号编码，图片行仍是合法 inline image（F5 / AC3.3）
+  const sp = D.buildNote(D.normalizeInfo({ aweme_id: ID2, desc: '空格 URL', images: [{ url_list: ['https://p3-sign.douyinpic.com/a b.jpg'] }] }), [], {});
+  ok('图片 URL 里的空格被编码', sp.includes('![图片 1](https://p3-sign.douyinpic.com/a%20b.jpg)'), '空格编码');
+  const lined = sp.split('\n').filter((l) => l.startsWith('!['));
+  ok('图片行 URL 段不含裸空格', lined.length === 1 && !/\s/.test(lined[0].split('](')[1] || ''), lined[0]);
+}
+
+console.log('\n[7] 文件名 / 安全化');
+{
+  eq('文件名格式', D.fileName('标题', ID), `标题 - ${ID}.md`);
+  eq('非法字符被替换', D.slugify('a/b:c*d?"e"<f>|g'), 'a b c d e f g');
+  eq('保留中文', D.slugify('这和玩游戏有区别吗'), '这和玩游戏有区别吗');
+  eq('空标题回退', D.slugify('   '), 'douyin');
+  ok('标题截到 60 字符', D.slugify('x'.repeat(200)).length === 60);
+  const longName = D.fileName('x'.repeat(200), ID);
+  ok('文件名 < 90 字符', longName.length < 90, String(longName.length));
+  ok('文件名以 id 结尾', longName.endsWith(` - ${ID}.md`));
+  eq('文件名里没有换行', D.slugify('第一行\n第二行').includes('\n'), false);
+  eq('yamlQuote 转义引号', D.yamlQuote('a "b"'), '"a \\"b\\""');
+  eq('sanitizeBody 消掉独立 ---', D.sanitizeBody('a\n---\nb'), 'a\n—\nb');
+}
+
+console.log('\n[8] 失败语义文案（可归因，不许"拿不到"）');
+{
+  ok('login 含「需要登录」', D.errorText('login').includes('需要登录'), D.errorText('login').slice(0, 24));
+  ok('risk 含「被风控拦截」', D.errorText('risk').includes('被风控拦截'), D.errorText('risk').slice(0, 24));
+  ok('structure 含「页面结构变更」', D.errorText('structure').includes('页面结构变更'), D.errorText('structure').slice(0, 24));
+  ok('short-link 含「短链」', D.errorText('short-link').includes('短链'));
+  ok('not-douyin 含「这不是抖音链接」', D.errorText('not-douyin').includes('这不是抖音链接'));
+  ok('not-video 区别于 not-douyin（抖音域名但不是作品）', D.errorText('not-video').includes('不是单个作品') && !D.errorText('not-video').includes('这不是抖音链接'));
+  ok('mismatch 含「不一致」（复用页读到别的作品时必须可归因）', D.errorText('mismatch').includes('不一致'));
+  ok('no-tab 含「抖音标签页」', D.errorText('no-tab').includes('抖音标签页'));
+  ok('comments 说明按 0 条处理', D.errorText('comments').includes('0 条'));
+  ok('未知 code 返回非空中文兜底', typeof D.errorText('whatever') === 'string' && D.errorText('whatever').length > 10);
+  ok('没有 code 也有兜底', D.errorText().length > 10);
+  ok('detail 会拼进 structure 文案', D.errorText('structure', 'containers=[]').includes('containers=[]'));
+}
+
+console.log('\n[9] 文案/话题尾部开关词清洗（页面按钮文字不是正文）');
+{
+  eq('stripToggle 去尾部「展开」', D.stripToggle('文案…展开'), '文案…');
+  eq('stripToggle 去尾部换行 + 「展开」', D.stripToggle('文案…\n展开'), '文案…');
+  eq('stripToggle 去尾部「收起」', D.stripToggle('文案… 收起'), '文案…');
+  eq('stripToggle 去尾部全角空格 + 「展开」', D.stripToggle('文案…　展开'), '文案…');
+  eq('stripToggle 不误伤正文中间的「展开方式」', D.stripToggle('展开方式'), '展开方式');
+  eq('话题尾部「展开」被清洗', D.normalizeInfo({ desc: '#网络工程师展开' }).tags, ['网络工程师']);
+  eq('normalizeInfo 清洗「展 开」（中间带空格）', D.normalizeInfo({ desc: '正文…\n 展 开' }).title, '正文…');
+}
+
+console.log('\n[10] url 规范化：弹层/主页链接写成 /video/<id>，原链接进 source_url');
+{
+  const info = D.normalizeInfo({ aweme_id: ID, desc: '规范化测试' });
+  const modalUrl = `https://www.douyin.com/user/self?modal_id=${ID}`;
+  const md = D.buildNote(info, [], { url: modalUrl, fetchedAt: '2026-12-11' });
+  ok('url 被规范成作品页', md.includes(`url: "https://www.douyin.com/video/${ID}"`));
+  ok('原链接写进 source_url', md.includes(`source_url: "${modalUrl}"`));
+  const plain = D.buildNote(info, [], { url: `https://www.douyin.com/video/${ID}`, fetchedAt: '2026-12-11' });
+  ok('链接已是规范作品页时不出现 source_url', !plain.includes('source_url:'));
+}
+
+console.log('\n[11] 作者空值 / unverified 文案');
+{
+  const noAuthor = D.buildNote(D.normalizeInfo({ aweme_id: ID2, desc: '无作者作品' }), [], {});
+  ok('作者为空写「未取到」', noAuthor.includes('作者：未取到'));
+  ok('作者为空不写「(未知)」', !noAuthor.includes('作者：(未知)'));
+  ok('unverified 含「无法确认页面显示的是请求的那个作品」', D.errorText('unverified').includes('无法确认页面显示的是请求的那个作品'));
+  ok('unverified 提示「单独打开」', D.errorText('unverified').includes('单独打开'));
+}
+
+console.log('\n[12] 逐字稿三态：transcriptMode 边界表 + buildNote 未配置分支');
+{
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | 严格 === true/false；字符串 "false" 不得被当成关
+  const NOTICE = '逐字稿：未配置抖音助手后端（设置里填地址与 token 后可自动生成）';
+  eq('NOTICE 逐字符等于 spec §3 常量', D.TRANSCRIPT_UNCONFIGURED_NOTE, NOTICE);
+
+  const modes = [
+    [undefined, false, 'auto', false, true],
+    [undefined, true, 'auto', true, false],
+    [null, true, 'auto', true, false],
+    ['false', true, 'auto', true, false],
+    [0, false, 'auto', false, true],
+    ['', false, 'auto', false, true],
+    [{}, false, 'auto', false, true],
+    [false, true, 'off', false, false],
+    [false, false, 'off', false, false],
+    [true, false, 'on', true, false],
+    [true, true, 'on', true, false],
+  ];
+  for (const [raw, configured, mode, requested, unconfigured] of modes) {
+    eq('transcriptMode(' + JSON.stringify(raw) + ', ' + configured + ')',
+      D.transcriptMode(raw, configured), { mode, requested, unconfigured });
+  }
+  eq('不看 1 / "1" 之类真值：请求判定只由 configured 决定', D.transcriptMode(1, false), { mode: 'auto', requested: false, unconfigured: true });
+
+  // buildNote 未配置分支：frontmatter 成对 false + ""，正文一行 NOTICE（不是「逐字稿未取到」）
+  const info = D.normalizeInfo({ aweme_id: ID, desc: '未配置逐字稿' });
+  const md = D.buildNote(info, [], {
+    url: `https://www.douyin.com/video/${ID}`,
+    fetchedAt: '2026-12-11',
+    transcript: { requested: true, ok: false, unconfigured: true, language: '', segments: [], reason: '' },
+  });
+  ok('未配置：transcript: false', /^transcript: false$/m.test(md));
+  ok('未配置：transcript_language: ""', /^transcript_language: ""$/m.test(md));
+  ok('未配置：正文含 NOTICE', md.includes(NOTICE));
+  ok('未配置：正文不含「逐字稿未取到」', !md.includes('逐字稿未取到'));
+  const fmMatch = /^---\n([\s\S]*?)\n---/m.exec(md);
+  ok('未配置：提醒文案不进 frontmatter', !!fmMatch && !fmMatch[1].includes('未配置抖音助手后端'));
+  ok('未配置：仍有 ## 逐字稿 小节', md.includes('## 逐字稿'));
+
+  // 对照：强制开失败（无 unconfigured）仍写「逐字稿未取到：」
+  const mdFail = D.buildNote(info, [], {
+    url: `https://www.douyin.com/video/${ID}`,
+    fetchedAt: '2026-12-11',
+    transcript: { requested: true, ok: false, language: '', segments: [], reason: '' },
+  });
+  ok('失败分支仍写「逐字稿未取到：」', mdFail.includes('逐字稿未取到：'));
+  ok('失败分支不写 NOTICE 一行', !mdFail.includes(NOTICE));
+
+  // 未请求（强制关）：不出现 transcript 键与小节（与既有输出一致）
+  const mdOff = D.buildNote(info, [], { url: `https://www.douyin.com/video/${ID}`, fetchedAt: '2026-12-11' });
+  ok('未请求：无 transcript: 键', !mdOff.includes('transcript:'));
+  ok('未请求：无 ## 逐字稿', !mdOff.includes('## 逐字稿'));
+}
+
+console.log(`\n结果：${pass} 通过，${fail} 失败`);
+process.exit(fail ? 1 : 0);

@@ -3,14 +3,14 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-05（0.9.4：失效 id 的错误语义 + 页面手势〔双击/拖拽/悬停/右键/中键/长按/轨迹/滚轮/键盘/选区〕+ E2E 冷启动去抖 + 交接文档对齐）。扩展版本 `0.9.4`。
+> 最后更新：2026-12-11（0.9.4：抖音收藏夹 / 合集批量改为**默认不限量 + 全局去重**（`douyin:seen` / `forgetSeen`）；失效 id 的错误语义 + 页面手势〔双击/拖拽/悬停/右键/中键/长按/轨迹/滚轮/键盘/选区〕+ E2E 冷启动去抖）。扩展版本 `0.9.4`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
 
 ## 接手先看这 5 行
 
-- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：288 单测 / 57 页面断言 / 33+17+27+40 四套 E2E
+- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：882 单测 / 57 页面断言 / 33+17+27+40 四套 E2E
 - 想改东西：先读 **第 4 节铁律**（6 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
 - 改完验证：`第 6 节` 四套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
 - 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
@@ -38,13 +38,17 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（纯逻辑六套，全部应绿：19 + 26 + 31 + 28 + 79 + 105 = 288）
+# 4. 验证没坏（纯逻辑十套，全部应绿：19 + 27 + 31 + 51 + 79 + 105 + 223 + 113 + 242 + 151 = 1041）
 node dev/test-compact.mjs    # 19
-node dev/test-skills.mjs     # 26
+node dev/test-skills.mjs     # 27（新增 douyin-to-markdown 多一条解析断言）
 node dev/test-sessions.mjs   # 31
-node dev/test-agent.mjs      # 28
-node dev/test-host.mjs       # 79
+node dev/test-agent.mjs      # 51
+node dev/test-host.mjs       # 79（抖音工具条件注册：不加载 douyin.js 时仍是 17 条）
 node dev/test-video.mjs      # 105（YouTube 字幕解析 / 语言选择 / 笔记组装）
+node dev/test-douyin.mjs     # 223（抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段 / 统计「未取到」/ 文案清洗 / 页面话题承接 / 逐字稿三态纯函数）
+node dev/test-douyin-page.mjs # 113（抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 无 SSR 时可见 DOM 富提取 / 封面白名单 / 评论默认 30）
+node dev/test-douyin-collection.mjs # 242（收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成）
+node dev/test-douyin-transcript.mjs # 151（逐字稿：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败分支 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消）
 ```
 
 真浏览器端到端见第 6 节（需要额外起 Edge 实例）。
@@ -57,10 +61,11 @@ node dev/test-video.mjs      # 105（YouTube 字幕解析 / 语言选择 / 笔�
 sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里，不用 Service Worker）
   ├─ lib/host-chrome.js   浏览器工具 + 站点规则 + 动作分级（makeHost / authorize / classify）
   ├─ lib/video.js         YouTube 字幕：URL 识别 / timedtext 解析 / 语言选择 / 笔记组装（纯函数，可单测）
+  ├─ lib/douyin.js        抖音作品/评论/合集：输入解析 / 宽容归一 / 笔记与合集组装（纯函数，可单测）
   ├─ lib/page-fns.js      注入页面执行的函数（snapshotPage / elementMeta / clickElement /
   │                       doubleClickElement / typeIntoElement / dragElement / mouseGestureElement /
   │                       pressKeyOnElement / selectTextInElement / scrollPage /
-  │                       youtubePlayer / youtubeCaptionText）
+  │                       youtubePlayer / youtubeCaptionText / douyinInfo / douyinComments / douyinListIds）
   │                       —— 必须自包含，见第 4 节铁律
   ├─ lib/agent.js         agent 循环（宿主无关，工具/审批/事件全注入）
   ├─ lib/deepseek.js      DeepSeek 客户端（Anthropic 端点流式 + REST 搜索/抓取）
@@ -103,9 +108,50 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 
 - **Agent 模式**：15 个浏览器工具（snapshot/click/double_click/hover/mouse/drag/type/press_key/select_text/
   scroll/list_tabs/switch_tab/open_tab/close_tab/navigate）+ `video_transcript` / `video_note`（YouTube 字幕）
+  + `douyin_info` / `douyin_note` / `douyin_collection` / `douyin_transcript`（抖音）
   + `web_search` / `read_url` / `load_skill`
+- **抖音转笔记**（本次新增）：`douyin_info` 只读报告（文案 / 话题 / 数据 / 图文图片链接 / 公开评论），
+  `douyin_note` 落成 Obsidian 风格 `.md`；一次一个作品、不传 cookie、评论只从页面 DOM 收集。
+  **身份规则**：DOM 兜底必须由页面自证身份（canonical > og:url > pathname > 页面数据 id）；取不到即 `unverified`，不交付；
+  标签页复用只认 `pathname === /video/<id>`（`user/...?modal_id=` 弹层页永不复用）。
+  失败语义只在 `lib/douyin.js#errorText` 维护一份：新增 `unverified`（页面给不出可核对身份）；`mismatch`（身份不一致）复用；
+  `structure` / `login` / `risk` 不变。评论 0 条的原因单独三分（未登录 / 评论区未加载（含弹层）/ 已到底 / 有限次滚动没读到）。
+  两个工具**条件注册**（`lib/douyin.js` 先加载才出现）。**加载顺序是不变量**：`sidepanel.html` 里必须
+  依次是 `lib/video.js` → `lib/douyin.js` → `lib/host-chrome.js`；顺序错了两个工具会静默消失
+  （`dev/test-host.mjs` 锁的是"不加载即 17 条"，AC5 片段锁的是这个顺序）。
+- **抖音图片与完整评论**（本次新增）：作品页新增 `cover` / `images` 两个键，**只写 URL**——不下载、不转存、不做 OCR，
+  manifest 权限集合零改动（没有 `downloads`）。图片地址走主机名白名单（`douyinpic.com` / `byteimg.com` / `douyin.com` /
+  `bytecdn.cn|com|net` 及其子域，按点分段后缀整体匹配，禁 `indexOf` 子串），外域与 `ftp:` / `data:` / `javascript:`
+  一律丢弃并计入 `debug.imageDropped` / `debug.coverDropped`。封面优先级 `origin_cover > cover > video.origin_cover >
+  video.cover > video.dynamic_cover > video_cover`；DOM 兜底再取 `video[poster]` → 首个 `img[src]`（同样过白名单）。
+  笔记 frontmatter 恒写 `cover`（无封面 `""`）与 `image_count`，正文 `## 图片` 小节插在 `## 话题` 之后、`## 数据` 之前
+  （图集逐行 `![图片 N](url)` / 仅封面 `![封面](url)` / 都没有 `（页面未提供图片）`），旧的 `图片 N：<url>` 纯文本行已删。
+  评论默认 **30** 条（`comments` 可传 1..50，`0`/负数夹到 1）、轮次 ≤30、单次总时长 ≤12s、每趟 `sleep(350)`；
+  每条带 `author / text / likeCount / timeText`，按 `作者+正文` 去重、保持页面 DOM 顺序（不按点赞重排），**不点「展开更多回复」**。
+- **抖音收藏夹 / 合集批量**（本次新增）：`douyin_collection` 把一个列表页（收藏夹 / 合集 / 主页作品列表）
+  串行逐条走既有单作品管线，产出**一个**合集 `.md`（frontmatter + 目录表 + 每条 `## 标题` 小节 + `## 未完成`）。
+  **默认不限量**：`limit` 省略 / `0` = 不限（枚举滚到底），`>0` 夹 1..500 且只约束本次批次；
+  两条间隔 ≥1.5s；单条失败不中断，连续 3 条或风控/登录即停（已完成部分仍落盘）。
+  **全局去重**（`douyin:seen`，`{awemeId: {title, fetchedAt, listKey}}`）：按 `awemeId` 跨收藏夹/跨合集/跨次去重，
+  条目上限 5000（按 `fetchedAt` 淘汰最旧），每 10 条 + 收尾各 flush 一次；`dedupe:"off"` 关闭去重（进度仍生效）；
+  写失败/无 storage 时降级为「去重索引未保存」，本次只在进程内去重。
+  两种清空语义：`reset:true` 只清当前列表进度（不动 `douyin:seen`）；`forgetSeen:true` 清空 `douyin:seen`（不动进度）。
+  进度 key = `DOUYIN.collectionKey(规范化列表 URL)`，只记成功 id，无 storage 时降级为「未保存进度」。
+  断点续跑：进度与去重过滤都在全量枚举结果上算，再从尚未完成的条目里取批次（`limit` 0 = 全部）。
+  页面侧枚举是 `PAGE.douyinListIds`（async、自包含、只读 DOM + 滚动容器 `scrollTop`）：
+  `maxScroll` 0 / 缺省 = 不限（硬上限 200 轮），返回 `{ ok, ids, scanned, atEnd, noNewRounds, reason }`，
+  停止顺序 = 达到上限 → 已到底 → 无法滚动 → 连续 5 轮无新增 → 轮次上限。
+  新增代码**只调 `captureDouyin`**，不重复实现抓取 / 身份判定（I7）。
+  `douyin_collection` 与两个单作品工具一样**条件注册**（`lib/douyin.js` 先加载才出现 → 共 21 条工具，含 `douyin_transcript`）。
+- **抖音逐字稿**（本次新增）：`douyin_transcript` 把播放直链发给**用户自建**的抖音助手后端做语音转写，
+  2s 轮询有界返回带 `[mm:ss]` 的分段文本；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**
+  （未传：配了 token 就转写，没配就不请求后端、笔记照常产出并提醒），`false` 强制关、`true` 强制开。
+  **为什么必须由浏览器上送直链**：服务器直接抓 `www.douyin.com/video/...` 会 403（`ArgusSecurityPlugin`，brief 实测）；
+  直链由 `PAGE.douyinPlayAddr` 在页面主世界（`world:'MAIN'`）从 SSR 数据按作品 id 精确取，退 `<video>` 兜底。
+  **不变量**：未配置零请求；只有一次 POST；轮询 ≤ `ceil(maxWaitSec/2)+1` 次；abort 后不再发请求；
+  token 只进 `authorization` 头；失败一律中文可归因，**不得**把失败/0 段说成「没有语音」；逐字稿失败时文案笔记照常落盘。
 - **Chat 模式**：服务端联网搜索（`deepseek_web_search`，**免服务费**）
-- **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 4 个（含 `youtube-to-markdown`）
+- **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 5 个（含 `youtube-to-markdown` / `douyin-to-markdown`）
 - **上下文压缩**：超 24k token 把旧轮次压成摘要注入 system
 - **会话**：导出 Markdown（单个/全部）、关键词搜索（标题+正文）、累计 token 与可选费用估算（0.7.0）
 - **消息级操作**（0.9.0）：每条消息可复制；用户消息可「编辑重发」（先确认，删掉其后内容并把文本放回输入框）；
@@ -126,6 +172,70 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   出现在快照里，点击/输入/审批按「id → frameId」路由到元素所在 frame；`browser_scroll({frame:N})`
   可以滚 frame 内部；单次最多 12 个 frame、200 行元素；
   `sandbox` 且无 `allow-scripts` 的框架读得到、点了无反应（沙箱语义）
+
+### 3.1 抖音逐字稿后端（douyin-helper）
+
+> 后端已上线（默认 `https://douyin-helper.xiaozhai.dev`）。本仓只做客户端，不托管转写、不存音频。
+
+**设置项**（侧栏 ⚙，与其它 settings 一起存 `chrome.storage.local`，不写 sync）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `douyinBackend` | `https://douyin-helper.xiaozhai.dev` | 只允许 https，或 `http://127.0.0.1` / `http://localhost`（本机联调）；保存与调用各校验一次 |
+| `douyinToken` | `''` | 只用于 `authorization: Bearer`；输入框 `type="password"`，只回填「已保存（前 6 位）」掩码占位、**永不回填完整值**，留空不覆盖；要停用逐字稿勾「清除已保存的 token」再保存（AC1：留空 = 保留旧值） |
+
+设置项名：UI「抖音助手后端地址」（键 `douyinBackend`，默认 `https://douyin-helper.xiaozhai.dev`）与「抖音助手 token（逐字稿用）」（键 `douyinToken`）。
+
+**默认行为（`transcript` 三态；判定只认严格 `=== true` / `=== false`，其余一律 auto）**：
+
+| 传入 | 判定 | 后端请求 | 笔记 |
+|---|---|---|---|
+| 未传 / null / 非布尔（含字符串 `"false"`） | **auto** | 配了非空 token → 1 POST + 有界轮询；**没配 → 0 请求**（不取播放直链） | 配了：成功写 `[mm:ss]` 行；没配：正文一行 `逐字稿：未配置抖音助手后端（设置里填地址与 token 后可自动生成）`，frontmatter `transcript: false` + `transcript_language: ""` |
+| `false` | 强制关 | 0 | 无 `## 逐字稿`，frontmatter **不出现** `transcript:` / `transcript_language:` 键 |
+| `true` | 强制开 | 配了才有请求；没配仍是 0 请求，写「逐字稿未取到：…」 | 同 auto |
+
+「未配置」只认 token 为空；token 非空但 base 非法 → 走「后端地址不合法」失败分支，不写成「未配置」。
+提醒文案只有一份字面量（`lib/douyin.js#TRANSCRIPT_UNCONFIGURED_NOTE`），正文 / `douyin_note` 摘要 / `douyin_info` 输出都取自它。
+
+**成本**：约 **30 秒 / 4 分钟视频**；`maxWaitSec` 默认 180、夹到 [30, 600]，只有一次 POST（不重试）。
+
+**token 存放**：客户端只存本机 `chrome.storage.local.settings.douyinToken`；服务端那一份在 mf01 服务器 `~/douyin-helper/.env`
+（客户端永不读取，除 `Authorization: Bearer` 外不向任何地方下发凭据）。
+
+**接口**（客户端只用这两个；不做 SSE）：
+
+| 调用 | 请求 | 响应 |
+|---|---|---|
+| 提交 | `POST {base}/v1/transcribe`，`authorization: Bearer <token>`、`content-type: application/json`，body `{"play_addr":"<CDN 直链>","lang":"zh"}`，`credentials:'omit'` | `202 {"jobId":"…"}` |
+| 轮询 | `GET {base}/v1/jobs/{jobId}`，同 Authorization | `{status:"queued"\|"running"\|"done"\|"failed", progress?, segments:[{start,end,text}], language, error?}` |
+| 健康检查（排障用，运行期不自动调） | `GET {base}/healthz` | 200 |
+
+轮询间隔 **2s**；`maxWaitSec` 默认 **180**、夹到 **[30, 600]**；单次请求另有 **20s** 超时；
+轮询次数上限 `ceil(maxWaitSec/2)+1`；只有一次 POST（不重试，避免重复产生 job）。
+
+**错误码 → 文案**（文案只在 `lib/douyin.js#errorText` 维护一份，host 不另写中文）：
+
+| 情形 | 文案关键词 |
+|---|---|
+| 未配置 token | 未配置抖音助手后端（且零请求） |
+| base 非法 | 后端地址不合法 |
+| 401 / 403 | 401 + token |
+| 429 | 429 + 限流（不自动退避） |
+| 5xx | 5xx + 后端 |
+| 网络失败 / DNS | 连不上 |
+| 超时 | 转写超时（任务可能仍在后端运行） |
+| job `failed` | 转写失败 + 后端 `error`（截断 200） |
+| done 但 0 段 | 0 段 + 不代表没有语音 |
+| 用户停止（abort） | 已取消 |
+| 取不到播放地址 | 没拿到播放地址 + debug 摘要（容器/键/主机，不含完整 URL 与 token） |
+
+取播放地址只认**两种有身份保证的来源**：SSR 里 `aweme_id` 精确等于请求 id 的节点，或当前页 `<video>` 的
+`currentSrc/src`（DOM 兜底）。同页里别的作品（推荐/预加载）的直链一律不用；对不上就报「没拿到播放地址」，
+**绝不把另一个作品当成本次结果**（宿主还会再校验一次回带的 `awemeId`）。
+
+默认 **auto**（未传 `transcript`：配了 token 就转写，没配则 0 请求 + 正文提醒）；`false` 强制关、`true` 强制开。
+失败语义覆盖 401 / 429 / 5xx / 超时 / 没拿到播放地址 / 0 段，文案笔记一律照常产出。brief 证据：真实样本 34 段 / `elapsed≈30009ms`；
+本仓测试全部用桩（不联网），**真机带 token 的端到端没有验证**。
 
 ---
 
@@ -282,7 +392,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
   确认后删掉其后内容、把文本放回输入框
 - **重试**：出错提示条上带「重试」，实现是"摘掉失败的那条提问再发一次"，避免历史里出现两条一样的用户消息
 - **重命名**：会话标题双击变输入框，Enter 保存 / Esc 取消 / 失焦保存
-- **补上核心单测**（这一项最重要）：`dev/test-agent.mjs` 28 项 + `dev/test-host.mjs` 35 项（0.9.4 已扩到 78），
+- **补上核心单测**（这一项最重要）：`dev/test-agent.mjs` 51 项 + `dev/test-host.mjs` 35 项（0.9.4 已扩到 79），
   覆盖工具结果配对、审批拒绝与门禁说明注入、异常包装、MAX_STEPS、中止、
   动作分级、三档权限 × 站点规则组合、`{__err}` 还原、跨 frame 路由、快照合并与跳过计数
 - E2E：`e2e-edge` 23 项（+5：复制按钮、编辑重发确认、取消不删、重命名落库）；
@@ -325,7 +435,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 1. **真实站点实测**（最该做）：超复杂 DOM、广告/支付 SDK 层层嵌套、需要登录态的站点 —— 测试页覆盖不到，
    只能真人上手。发现的问题按第 8 节约定给可验证判据、补成 fixture。
-2. **CI**：288 单测 + 4 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
+2. **CI**：489 单测 + 4 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
    E2E 需要 Edge + `DEEPSEEK_API_KEY`，要么只本地跑，要么自托管 runner。
 3. **标签页分组（tab groups）**：未做，需加 `tabGroups` 权限（属于新能力，不是修 bug）。
 4. **全局快捷键**：`manifest` 没有 `commands` 字段，现在只能点工具栏图标开侧栏。
@@ -370,10 +480,14 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 ```bash
 node dev/test-compact.mjs   # 19 项
-node dev/test-skills.mjs    # 24 项
+node dev/test-skills.mjs    # 27 项
 node dev/test-sessions.mjs  # 31 项：会话导出 markdown / 搜索 / 用量与费用估算
-node dev/test-agent.mjs     # 28 项：工具配对、审批拒绝、异常包装、最大步数、中止
-node dev/test-host.mjs      # 78 项：动作分级、三档×站点规则、错误还原、跨 frame 路由、快照合并、id 失效处理、双击/拖拽/手势/键盘/选区门禁与路由
+node dev/test-agent.mjs     # 51 项：工具配对、审批拒绝、异常包装、最大步数、中止
+node dev/test-host.mjs      # 79 项：动作分级、三档×站点规则、错误还原、跨 frame 路由、快照合并、id 失效处理、双击/拖拽/手势/键盘/选区门禁与路由
+node dev/test-douyin.mjs    # 223 项：抖音纯函数层（链接 / 归一 / 笔记 / 图片与封面 / 评论字段 / 话题承接 / 逐字稿三态）
+node dev/test-douyin-page.mjs # 113 项：抖音页面注入层（含可见 DOM 富提取与身份门 / 封面白名单 / 评论默认 30 / 只读静态断言）
+node dev/test-douyin-collection.mjs # 242 项：收藏夹/合集批量（纯函数 / 假 DOM / 宿主桩）
+node dev/test-douyin-transcript.mjs # 151 项：逐字稿（未配置 / 错误映射 / 轮询 / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / auto 三态 / 地址一致性 / douyin_info 三态 / 取消）
 ```
 
 ### 6.2 页面能力（改 page-fns.js 必跑）
@@ -435,10 +549,12 @@ taskkill /PID <pid> /T /F
 ## 7. 当前状态快照
 
 ```
-commit      以 git log -1 为准（0.9.4：失效 id 语义 + 页面手势 + E2E 冷启动去抖）
-version     0.9.4
-dist/       23 个文件，约 221 KB（含 icons/ 四张图）
-测试        19 + 26 + 31 + 28 + 79 + 105 = 288 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
+commit      以 git log -1 为准（工作区：抖音逐字稿 douyin_transcript / douyin_note.transcript + 后端设置项）
+version     0.9.4（未发布；manifest.json 本次不动）
+dist/       25 个文件，约 391 KB（400698 字节；含 icons/ 四张图）
+工具数      17（不加载 lib/douyin.js，dev/test-host.mjs 锁）/ 21（DOUYIN 载入后：+ douyin_info / douyin_note / douyin_collection / douyin_transcript）
+测试        19 + 27 + 31 + 51 + 79 + 105 + 223 + 113 + 242 + 151 = 1041 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
+            （逐字稿只用桩，不联网；真机带 token 的端到端未验证）
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。

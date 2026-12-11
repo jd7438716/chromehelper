@@ -85,6 +85,21 @@
       </div>
       <p class="note">填了单价后，底部会按累计 token 估算花费（按你填的价目表算，可能与实际账单有差异；留空就只显示 token）。</p>
 
+      <!-- 逐字稿设置：两个可见 label（沿用 .field）+ 文本错误提示（role=alert / aria-live），不只靠颜色
+           std: STD-062 | WCAG 2.2 AA（新增设置控件的可访问性）| 可见 label、Tab 可到、错误提示可被读屏播报 -->
+      <div class="row">
+        <label class="field"><span>抖音助手后端地址</span>
+          <input type="text" id="cfgDouyinBackend" placeholder="https://douyin-helper.xiaozhai.dev" spellcheck="false" aria-describedby="cfgDouyinErr" /></label>
+        <label class="field"><span>抖音助手 token（逐字稿用）</span>
+          <input type="password" id="cfgDouyinToken" placeholder="未配置（逐字稿需要）" autocomplete="off" aria-describedby="cfgDouyinErr" /></label>
+      </div>
+      <label class="check">
+        <input type="checkbox" id="cfgDouyinClear" />
+        <span>清除已保存的 token（撤销逐字稿授权）</span>
+      </label>
+      <p class="note" id="cfgDouyinErr" role="alert" aria-live="polite" hidden></p>
+      <p class="note">逐字稿需要这个后端；默认生成笔记不含逐字稿（约 30 秒/条）。token 只存在本机浏览器，只用于请求头；勾选上面的「清除」再保存即可停用逐字稿。</p>
+
       <label class="field">
         <span>权限档位（提交类操作要不要每次问你）</span>
         <select id="cfgPerm">
@@ -158,6 +173,7 @@ requires: [browser_snapshot]
   <script src="lib/compact.js"></script>
   <script src="lib/video.js"></script>
   <script src="lib/page-fns.js"></script>
+  <script src="lib/douyin.js"></script>
   <script src="lib/host-chrome.js"></script>
   <script src="lib/deepseek.js"></script>
   <script src="lib/agent.js"></script>

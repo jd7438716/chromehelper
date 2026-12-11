@@ -54,6 +54,9 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | **跨域 iframe** | 逐帧扫描主 frame 与所有子 frame（含跨域、含嵌套两级以上）；点的时候按 id→frame 路由到元素所在的 frame |
 | **联网** | `web_search` / `read_url` 调 DeepSeek REST 搜索与抓取 |
 | **视频转笔记** | YouTube **有字幕**的视频 → Obsidian 风格 `.md`（frontmatter + 逐段时间戳链接）；字幕走页面注入取（扩展 origin 发 player 请求会被 YouTube 403），无字幕的视频明确报错、不编造 |
+| **抖音转笔记** | 单个抖音作品的文案 / 话题 / 数据 / 图文作品图片链接 / 封面 / 公开评论 → Obsidian 风格 `.md`；笔记带 `cover` 与 `image_count`、正文 `## 图片`（`![图片 N](url)` / `![封面](url)` / `（页面未提供图片）`）；**只写图片 URL，不下载、不做 OCR**，只接受抖音 CDN 域名、外域丢弃；评论默认 30 条（可到 50）、每条含作者/正文/点赞/时间；只读、一次一个视频、不传 cookie、不批量遍历主页；**身份校验失败会报错，不会交付别的作品** |
+| **抖音收藏夹 / 合集批量** | 收藏夹 / 合集 / 主页作品列表页 → **一个**合集 Markdown（目录 + 未完成小节）；默认不限量（`limit` 0 / 省略 = 不限，上限 500），按作品 id 全局去重（跨收藏夹/跨合集/跨次），串行 + 间隔 ≥1.5s，单条失败不中断，连续 3 条或风控/登录即停；进度与去重索引本地保存、可断点续跑（`reset` 清进度 / `forgetSeen` 清去重索引）；只读、会滚动列表加载更多 |
+| **抖音逐字稿** | `douyin_transcript`：浏览器把播放直链发给你配置的抖音助手后端转写，2s 轮询返回带 `[mm:ss]` 的分段文本（约 30 秒 / 4 分钟视频）；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**（未传：设置里配了 token 就自动带；没配就不请求后端、笔记照常产出并提醒「未配置抖音助手后端」），`false` 强制关、`true` 强制开；后端地址默认 `https://douyin-helper.xiaozhai.dev`，需要先在 ⚙ 填 token，未配置/401/429/5xx/超时/没拿到播放地址/0 段全部中文可归因，失败时文案笔记照常产出 |
 | **长对话** | 超预算自动把老轮次压成工作记录，会话不会撑爆 |
 | **会话** | 历史对话可搜索（标题+正文）、导出 Markdown、双击改名；底部常驻累计 token（填了单价才估算费用） |
 | **消息级操作** | 每条消息可复制；用户消息可「编辑重发」（先确认）；出错时提示条上带「重试」 |
@@ -85,7 +88,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 
 | 模式 | 工具集 | 联网方式 | 费用 |
 |---|---|---|---|
-| **Agent** | 15 个浏览器工具 + 视频字幕（`video_transcript` / `video_note`）+ `web_search` / `read_url` / `load_skill` | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
+| **Agent** | 15 个浏览器工具 + 视频字幕（`video_transcript` / `video_note`）+ 抖音（`douyin_info` / `douyin_note` / `douyin_collection` / `douyin_transcript`）+ `web_search` / `read_url` / `load_skill` | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
 | **Chat** | 只有服务端工具 `deepseek_web_search` / `deepseek_read_url` | 模型在服务端搜索 | **免服务费**，只算 token |
 
 两种模式**硬隔离，不能混用**。这是实测结论，和文档里"可以混用"不一致：Chat Completions 里混装服务端搜索 + 自定义工具会**静默丢弃**服务端搜索；Anthropic 端点上虽然返回 200，但一旦本轮触发深度搜索，模型视野被子搜索工具占据、自定义工具被遮蔽。
@@ -98,6 +101,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 sidepanel.html / .css / .js   侧栏 UI + agent 运行时（会话、流式、工具卡、审批卡）
 ├─ lib/host-chrome.js         浏览器工具、站点规则、动作分级、跨 frame 路由
 ├─ lib/video.js               YouTube 字幕解析 / 语言选择 / 笔记组装（纯函数，可单测）
+├─ lib/douyin.js              抖音作品/评论：链接识别 / 宽容归一 / 笔记组装（纯函数，可单测）
 ├─ lib/agent.js               与宿主无关的 tool-use 循环（最多 12 步）
 ├─ lib/deepseek.js            DeepSeek 客户端 + 流式解析 + REST 搜索/抓取
 ├─ lib/compact.js             上下文压缩（切点规划 + 摘要请求）
@@ -131,6 +135,10 @@ docs/                         开发环境说明、交接文档
 | `browser_open_tab` / `browser_close_tab` | 新开（可后台、可指定窗口）/ 关闭标签页 |
 | `video_transcript` | YouTube 字幕（带时间戳，`offset`/`limit` 翻页）；**只支持有字幕的视频**，不下载不转写 |
 | `video_note` | 把字幕整理成 Obsidian 风格 `.md`（frontmatter + 逐段时间戳链接 + 描述）并下载 |
+| `douyin_info` | 读单个抖音作品的文案/话题/数据/图文图片链接/公开评论/逐字稿（运行期三态，默认 auto）；只读、不落盘；身份以页面自证（canonical/og:url/路径）为准，对不上就报错 |
+| `douyin_note` | 把抖音作品整理成 Obsidian 风格 `.md`（frontmatter + 文案/话题/数据/评论 + 可选 `## 逐字稿`）并下载；`transcript` 三态：未传 = 自动（配了 token 就转写，没配就提醒）、`false` = 关、`true` = 开；身份校验失败不落盘 |
+| `douyin_collection` | 收藏夹 / 合集 / 作品列表页批量 → 一个合集 `.md`；默认不限量（`limit` 0/省略 = 不限，上限 500）、按作品 id 全局去重、串行间隔 ≥1.5s、单条失败进「未完成」、可断点续跑（`reset` / `forgetSeen`）；只读 |
+| `douyin_transcript` | 抖音视频逐字稿（`[mm:ss]` 分段）；浏览器上送播放直链给你配置的后端（默认 `https://douyin-helper.xiaozhai.dev`），2s 轮询、`maxWaitSec` 默认 180（30–600）；需要先配后端 token；不做本地转写 |
 | `web_search` / `read_url` | REST 搜索 / 抓取（结果含 `authority`、`rerank_score`） |
 | `load_skill` | 取 Skill 正文（渐进式披露） |
 
@@ -167,7 +175,7 @@ requires: [browser_snapshot, web_search]
 
 **渐进式披露**：system prompt 里只放「id + 名字 + 描述 + 何时用」，正文靠 `load_skill` 按需取 —— 装 40 个 skill 的开销约 40 行文本。
 
-添加方式：侧栏 **✦** → 粘贴导入（立即生效）、从 URL 拉取，或「导出全部」把自定义 skill 拼成一个文件分享。内置示例：`news-digest`、`jd-price-compare`、`github-repo-eval`（开源仓库尽调：能不能用 / 能不能引依赖）、`youtube-to-markdown`（YouTube 有字幕的视频 → Markdown 笔记）。
+添加方式：侧栏 **✦** → 粘贴导入（立即生效）、从 URL 拉取，或「导出全部」把自定义 skill 拼成一个文件分享。内置示例：`news-digest`、`jd-price-compare`、`github-repo-eval`（开源仓库尽调：能不能用 / 能不能引依赖）、`youtube-to-markdown`（YouTube 有字幕的视频 → Markdown 笔记）、`douyin-to-markdown`（单个抖音作品 → Markdown 笔记）。
 
 ### ② 工具源码
 
@@ -199,11 +207,15 @@ requires: [browser_snapshot, web_search]
 node dev/build.mjs           # 产出 dist/（只复制扩展真正需要的文件）
 node dev/serve.mjs           # preview 服务器（8099）
 node dev/test-compact.mjs    # 上下文压缩切点与摘要请求（19 项）
-node dev/test-skills.mjs     # Skill 解析 / 合并 / 索引（26 项）
+node dev/test-skills.mjs     # Skill 解析 / 合并 / 索引（27 项）
 node dev/test-sessions.mjs   # 会话导出 / 搜索 / 用量与费用估算（31 项）
-node dev/test-agent.mjs      # agent 循环：工具配对、审批、异常、步数上限（28 项）
+node dev/test-agent.mjs      # agent 循环：工具配对、审批、异常、步数上限（51 项）
 node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区（79 项）
 node dev/test-video.mjs      # YouTube 字幕：URL 识别 / XML 解析 / 语言选择 / 笔记组装（105 项）
+node dev/test-douyin.mjs     # 抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段 / 统计「未取到」/ 文案清洗 / 页面话题承接 / 逐字稿三态纯函数（223 项）
+node dev/test-douyin-page.mjs # 抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 可见 DOM 富提取 / 封面白名单 / 评论默认 30（113 项）
+node dev/test-douyin-collection.mjs # 抖音收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成（242 项）
+node dev/test-douyin-transcript.mjs # 抖音逐字稿：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消（151 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 ```
 
@@ -236,7 +248,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27、**288 项单测**全通过
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27、**790 项单测**全通过
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**
@@ -295,6 +307,14 @@ taskkill /PID <pid> /T /F                      # 用完关掉
   ```
 
 - `chrome.storage.local` **不加密**，同机程序可读 —— 建议用限额的子 key，别放主 key
+- **抖音逐字稿 token** 只存本机 `chrome.storage.local.settings.douyinToken`，只发往你在设置里填的后端（`authorization: Bearer`，不带 cookie）；
+  服务端那一份 token 在 mf01 服务器 `~/douyin-helper/.env`（客户端永不读取）。要停用在设置里勾「清除已保存的 token」再保存即可。
+- **抖音助手后端**：默认地址 `https://douyin-helper.xiaozhai.dev`（只允许 https，本机联调可用 `http://127.0.0.1` / `http://localhost`）。
+  设置项：UI「抖音助手后端地址」/「抖音助手 token（逐字稿用）」，键名 `douyinBackend` / `douyinToken`。
+  **默认行为 auto**：未传 `transcript` 时——配了 token 就自动转写并把 `## 逐字稿` 写进笔记；没配就不发任何请求、笔记照常产出并写一行「逐字稿：未配置抖音助手后端（设置里填地址与 token 后可自动生成）」。
+  成本约 30 秒 / 4 分钟视频（`maxWaitSec` 默认 180，夹 30–600，只有一次 POST）。
+  失败语义：401（token 不对）/ 429（限流）/ 5xx（后端出错）/ 超时 / 没拿到播放地址 / 后端返回 0 段，各自中文可归因，
+  **文案笔记照常产出**，`## 逐字稿` 里写「逐字稿未取到：<原因>」；转写只发送播放直链与 `lang:"zh"`，结果只写本机 `.md`。
 
 ## 参考
 
