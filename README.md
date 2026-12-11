@@ -92,7 +92,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 
 | 模式 | 工具集 | 联网方式 | 费用 |
 |---|---|---|---|
-| **Agent** | 15 个浏览器工具 + 视频字幕（`video_transcript` / `video_note`）+ 抖音（`douyin_info` / `douyin_note` / `douyin_collection` / `douyin_transcript` / `douyin_ocr` / `save_note`）+ B 站（`bili_info` / `bili_note`）+ `web_search` / `read_url` / `load_skill` | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
+| **Agent** | 15 个浏览器工具 + 视频字幕（`video_transcript` / `video_note` / `youtube_collection`）+ 抖音（`douyin_info` / `douyin_note` / `douyin_collection` / `douyin_transcript` / `douyin_ocr` / `save_note`）+ B 站（`bili_info` / `bili_note` / `bili_collection`）+ `web_search` / `read_url` / `load_skill` | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
 | **Chat** | 只有服务端工具 `deepseek_web_search` / `deepseek_read_url` | 模型在服务端搜索 | **免服务费**，只算 token |
 
 两种模式**硬隔离，不能混用**。这是实测结论，和文档里"可以混用"不一致：Chat Completions 里混装服务端搜索 + 自定义工具会**静默丢弃**服务端搜索；Anthropic 端点上虽然返回 200，但一旦本轮触发深度搜索，模型视野被子搜索工具占据、自定义工具被遮蔽。
@@ -151,6 +151,8 @@ docs/                         开发环境说明、交接文档
 | `douyin_ocr` | 抖音画面文字（抽帧 OCR，`[mm:ss]` 分段）+ 关键截图地址；同一后端与 token，默认最多 40 帧 / 1 秒间隔（4 分钟约 40 帧、10–20 秒），轮询固定 180s；截图是后端 `/assets/` 公开只读地址（只列 URL，不下载）；`maxFrames` 1–80、`intervalSec` 0.5–5；`douyin_note` 里默认 auto 也走这条同后端链路；不做本地 OCR |
 | `bili_info` | 读单个 B 站作品的标题 / UP主 / 封面 / 统计 / 时长 / 发布 / 简介 / 评论；只读、不落盘、**不发后端请求**；身份以页面路径的 BV 为准（pathname > canonical），不符就报错；`comments` 默认 20（上限 50） |
 | `bili_note` | 把 B 站作品整理成 Obsidian 风格 `.md`（frontmatter + 简介 / 数据 / 评论 + 可选 `## 逐字稿` / `## 画面文字` / `## 截图`）并下载、入笔记库；`transcript` / `ocr` 未传 = auto（配了后端 token 才请求，没配就零外发 + 正文提醒），`false` 强制关、`true` 强制开；无字幕时走后端 ASR（`media_url` + `Referer`）；文件名 `<标题> - <bvid>.md`；多 P 只处理 `?p=`（`p` 可覆盖）；身份不符不落盘；`saveNote:false` 只回预览 |
+| `bili_collection` | B 站合集 / 系列页 → 一个合集 `.md`（目录 + 每条小节 + 未完成）；默认不限量（`limit` 0/省略 = 不限，上限 500）、按 BV 号全局去重（`bili:seen`）、串行间隔 ≥1500ms（默认 2500）、单条失败进「未完成」、可断点续跑（`reset` 只清当前列表进度）；逐字稿 auto、画面 OCR 恒关；只读、不点赞/投币/收藏/关注 |
+| `youtube_collection` | YouTube 播放列表 → 一个合集 `.md`；默认不限量（`limit` 0/省略 = 不限，上限 500）、按 videoId 全局去重（`youtube:seen`）、串行间隔 ≥1500ms（默认 2500）、字幕优先、无字幕走 ASR（auto）、OCR 恒关、单条失败进「未完成」、可断点续跑；只读、不订阅/点赞/收藏 |
 | `web_search` / `read_url` | REST 搜索 / 抓取（结果含 `authority`、`rerank_score`） |
 | `load_skill` | 取 Skill 正文（渐进式披露） |
 
@@ -226,14 +228,14 @@ node dev/test-sessions.mjs   # 会话导出 / 搜索 / 用量与费用估算（3
 node dev/test-agent.mjs      # agent 循环：工具配对、审批、异常、步数上限（51 项）
 node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区（80 项）
 node dev/test-commands.mjs   # 侧栏 / 与 @ 命令面板：前缀识别 / 过滤 / 插入文案 / 键盘互斥 / 防漂移（62 项）
-node dev/test-video.mjs      # YouTube：URL 识别 / XML 解析 / 语言选择 / 媒体挑选与白名单 / ASR·OCR 三态与错误文案 / 章节·封面 / 笔记组装 / 页面注入（219 项）
+node dev/test-video.mjs      # YouTube：URL 识别 / XML 解析 / 语言选择 / 媒体挑选与白名单 / ASR·OCR 三态与错误文案 / 章节·封面 / 笔记组装 / 页面注入 / 播放列表与 youtube_collection（367 项）
 node dev/test-douyin.mjs     # 抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段（含清洗）/ 统计「未取到」/ 文案清洗 / 页面话题承接 / 计数解析·短标题 / 逐字稿三态纯函数 / 图片内嵌（MIME·base64·data URI·渲染矩阵）（341 项）
 node dev/test-douyin-page.mjs # 抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 可见 DOM 富提取 / 作者排除 self / 统计 DOM 解析 / 封面白名单（含 og:image）/ 回复 isReply / 评论默认 30（151 项）
 node dev/test-douyin-collection.mjs # 抖音收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成（242 项）
 node dev/test-douyin-transcript.mjs # 抖音逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与体积 / 图片内嵌与 4MB 预算（207 项）
 node dev/test-douyin-ocr.mjs # 抖音画面 OCR：工具与 schema 契约 / 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done（段+截图绝对地址）/ 固定 180s 超时 / 截图路径白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / 合集 schema 默认关 / token 合规（176 项）
 node dev/test-notes.mjs      # 笔记库：纯函数 / 存储层（内存适配器）/ 宿主自动入库 / note_list·note_get·note_delete（91 项）
-node dev/test-bilibili.mjs   # B 站单作品：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级 / 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / skill 文档（279 项）
+node dev/test-bilibili.mjs   # B 站：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级 / 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / 合集纯函数与宿主集成 / skill 与文档（428 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 ```
 
@@ -266,7 +268,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**1977 项单测**全通过
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**2274 项单测**全通过
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**

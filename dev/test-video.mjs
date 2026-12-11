@@ -10,13 +10,14 @@ import vm from 'node:vm';
 
 // ── 加载 classic script ──
 const videoCode = await readFile('lib/video.js', 'utf8');
-const videoSandbox = { console, URL };
+const videoSandbox = { console, URL, Date };
 videoSandbox.globalThis = videoSandbox;
 vm.createContext(videoSandbox);
 vm.runInContext(videoCode, videoSandbox);
 const V = videoSandbox.VIDEO;
 
 const pageCode = await readFile('lib/page-fns.js', 'utf8');
+const hostCode = await readFile('lib/host-chrome.js', 'utf8');
 const pageSandbox = { console, URL, encodeURIComponent };
 pageSandbox.globalThis = pageSandbox;
 vm.createContext(pageSandbox);
@@ -596,7 +597,7 @@ console.log('\n[15] PAGE.youtubeMedia：请求形状 / 身份自证 / 错误映�
   });
 
   ok('PAGE 导出 youtubeMedia', typeof PAGE.youtubeMedia === 'function');
-  ok('PAGE 键数 19（只加 1 键）', Object.keys(PAGE).length === 19);
+  ok('PAGE 键数 21（追加 biliListIds / youtubePlaylistIds 两键）', Object.keys(PAGE).length === 21);
 
   // 正常 + 身份自证（响应 id 与入参不同）
   {
@@ -732,6 +733,490 @@ console.log('\n[16] 单轨媒体 + 调用侧分离 + segment_count 同源');
   eq('segmentCountOf 两分支',
     [V.segmentCountOf({ segments: [], transcript: { ok: true, segments: [{ start: 1, text: 'a' }, { start: 2, text: 'b' }] } }),
       V.segmentCountOf({ segments: [{ start: 1, text: 'a' }] })], [2, 1]);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [17] 播放列表纯函数（AC2/AC3/AC4/AC7）：playlistId / 归一 / videoId / 去重 / 进度 / 熔断 / md
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[17] 播放列表纯函数：归一 / videoId / 去重 / 进度 / 熔断 / 合集 md');
+{
+  const PL = 'PLabcdefghij';
+  const ID2 = 'dQw4w9WgXcQ';
+  const ID3 = 'GT-D4n2jaVA';
+  const mkId = (i) => 'A' + String(i).padStart(10, '0');
+
+  // playlistId / isPlaylistUrl / normListUrl / key
+  eq('playlistId playlist?list=', V.playlistId('https://www.youtube.com/playlist?list=' + PL), PL);
+  eq('playlistId watch 带 list', V.playlistId('https://www.youtube.com/watch?v=' + ID + '&list=' + PL), PL);
+  eq('无 list → ""', V.playlistId('https://www.youtube.com/watch?v=' + ID), '');
+  eq('过短 list → ""', V.playlistId('https://www.youtube.com/playlist?list=PLabc'), '');
+  ok('isPlaylistUrl 只认 YouTube 域 + 合法 list',
+    V.isPlaylistUrl('https://www.youtube.com/playlist?list=' + PL) === true
+    && V.isPlaylistUrl('https://example.com/playlist?list=' + PL) === false
+    && V.isPlaylistUrl('https://www.youtube.com/watch?v=' + ID) === false);
+  eq('watch 与 playlist 归一收敛', V.normListUrl('https://www.youtube.com/watch?v=' + ID + '&list=' + PL + '&index=3'),
+    V.normListUrl('https://www.youtube.com/playlist?list=' + PL));
+  eq('丢弃 t / si', V.normListUrl('https://youtu.be/' + ID + '?list=' + PL + '&t=30&si=x'), 'youtube.com/playlist?list=' + PL);
+  const key = V.collectionKey('https://www.youtube.com/playlist?list=' + PL);
+  ok('collectionKey 形态 youtube:collection:<8hex>', /^youtube:collection:[0-9a-f]{8}$/.test(key), key);
+  eq('同列表不同形态 → 同 key', V.collectionKey('https://www.youtube.com/watch?v=' + ID + '&list=' + PL), key);
+  ok('不同列表 → 不同 key', V.collectionKey('https://www.youtube.com/playlist?list=PLzzzzzzzzz') !== key);
+  eq('单视频 / 空 → 空 key', [V.collectionKey('https://www.youtube.com/watch?v=' + ID), V.collectionKey('')], ['', '']);
+
+  // videoId 归一
+  eq('watch/shorts/youtu.be/裸 id 全认、去重、playlist 不认',
+    V.normalizeListIds([
+      'https://www.youtube.com/watch?v=' + ID + '&list=' + PL + '&index=2',
+      'https://www.youtube.com/shorts/' + ID2,
+      'https://youtu.be/' + ID3,
+      ID, ID2, 'https://www.youtube.com/playlist?list=' + PL, PL, null, {}, 5, '',
+    ]),
+    [ID, ID2, ID3]);
+  const many = Array.from({ length: 600 }, (_, i) => mkId(i));
+  eq('limit 缺省 = 不限', V.normalizeListIds(many).length, 600);
+  eq('limit 0 = 不限', V.normalizeListIds(many, 0).length, 600);
+  eq('limit 2 = 2', V.normalizeListIds(many, 2).length, 2);
+  eq('limit 1000 夹 500', V.normalizeListIds(many, 1000).length, 500);
+  eq('脏 limit → 不限', [V.normalizeListIds(many, '').length, V.normalizeListIds(many, 'x').length], [600, 600]);
+
+  // 去重索引 / 进度
+  eq('filterSeen 脏 seen → 空索引', V.filterSeen([ID, ID2], null), { kept: [ID, ID2], skipped: 0 });
+  eq('filterSeen 跳过已见', V.filterSeen([ID, ID2], { [ID]: { title: 't' }, [ID2]: 'oops' }), { kept: [ID2], skipped: 1 });
+  const merged = V.mergeSeen({}, [
+    { id: ID, title: '旧', fetchedAt: '2026-01-01T00:00:00.000Z', listKey: 'k1' },
+    { id: ID, title: '新', fetchedAt: '2026-02-01T00:00:00.000Z', listKey: 'k2' },
+    { id: 'short', title: 'x' },
+  ]);
+  eq('mergeSeen 首次 listKey 保留、title 刷新', [merged[ID].listKey, merged[ID].title], ['k1', '新']);
+  eq('mergeSeen 拒绝非法 id', Object.keys(merged).length, 1);
+  const seen3 = {};
+  for (let i = 0; i < 3; i++) seen3[mkId(i)] = { title: 't' + i, fetchedAt: '2026-01-0' + (i + 1) + 'T00:00:00Z', listKey: 'k' };
+  eq('pruneSeen 保留最新 1 条', Object.keys(V.pruneSeen(seen3, 1)), [mkId(2)]);
+  eq('pruneSeen <=0 / 脏值 → 空', [V.pruneSeen(seen3, 0), V.pruneSeen(null)].length, 2);
+  eq('pendingIds 去掉已完成', V.pendingIds([ID, ID2, ID3], { done: [ID2] }), [ID, ID3]);
+  eq('mergeProgress 并集幂等', V.mergeProgress({ v: 1, done: [ID] }, [ID2, ID], { at: 't' }).done, [ID, ID2]);
+  eq('垃圾进度容错', V.pendingIds([ID], { done: 'x' }), [ID]);
+
+  // 熔断
+  eq('LOGIN_REQUIRED → login', V.breakerState(1, 'YouTube LOGIN_REQUIRED').kind, 'login');
+  eq('sign in 话术 → login', V.breakerState(1, "Sign in to confirm you're not a bot").kind, 'login');
+  eq('403 → risk', V.breakerState(1, 'HTTP 403').kind, 'risk');
+  eq('429 / too many requests → risk', [V.breakerState(1, 'HTTP 429').kind, V.breakerState(1, 'too many requests').kind], ['risk', 'risk']);
+  eq('连续 3 → fails', V.breakerState(3, 'x').kind, 'fails');
+  eq('连续 2 不停', V.breakerState(2, 'x').stop, false);
+  eq('登录优先于 403 同现', V.breakerState(1, 'LOGIN_REQUIRED 403').kind, 'login');
+
+  // md 组装
+  const mkItem = (id, extra) => Object.assign({
+    video: { videoId: id, title: '标题 ' + id, channel: '频道', durationText: '10m 0s', uploadDate: '2024-01-01', description: '简介' },
+  }, extra || {});
+  const doc = V.buildCollection({
+    items: [
+      mkItem(ID, { caption: { lang: 'en', kind: 'manual', count: 3 } }),
+      mkItem(ID2, { transcript: { requested: true, ok: true, segments: [{ start: 0, text: 'a' }, { start: 65, text: 'b' }] } }),
+      mkItem(ID3, { transcript: { requested: true, ok: false, unconfigured: true } }),
+    ],
+    failures: [{ id: 'xxxxxxxxxxx', error: '需要登录' }],
+    untried: 2,
+    url: 'https://www.youtube.com/playlist?list=' + PL,
+    fetchedAt: '2026-12-11',
+  });
+  const md = doc.md;
+  ok('文件名 ^YouTube 合集 - N条 - date.md$', /^YouTube 合集 - 3条 - \d{4}-\d{2}-\d{2}\.md$/.test(doc.fileName), doc.fileName);
+  eq('frontmatter 6 键顺序', md.split('\n---\n')[0].split('\n').slice(1).map((l) => l.split(':')[0]),
+    ['title', 'collection_url', 'fetched', 'count', 'skipped_duplicates', 'source']);
+  ok('source = youtube-playlist', md.indexOf('source: "youtube-playlist"') >= 0);
+  ok('目录 3 行', md.indexOf('| # | 标题 | 视频 id |') >= 0 && md.split('\n').filter((l) => /^\| \d+ \|/.test(l)).length === 3);
+  ok('字幕行 字幕：en（manual）· 3 段', md.indexOf('字幕：en（manual）· 3 段') >= 0);
+  ok('ASR 行 逐字稿：2 段（asr）', md.indexOf('逐字稿：2 段（asr）') >= 0 && md.indexOf('  - [0:00] a') >= 0);
+  ok('未配置行单源提醒', md.indexOf(V.TRANSCRIPT_UNCONFIGURED_NOTE) >= 0);
+  ok('未完成小节', md.indexOf('## 未完成') >= 0 && md.indexOf('后续 2 条未尝试') >= 0);
+  const bigItems = Array.from({ length: 51 }, (_, i) => mkItem(mkId(i)));
+  const bigDoc = V.buildCollection({ items: bigItems, failures: [], url: 'u', fetchedAt: '2026-12-11' });
+  ok('>50 只加提示不截断', bigDoc.count === 51 && bigDoc.md.indexOf('超过 50 条，建议按批查看') >= 0 && bigDoc.md.split('\n').filter((l) => /^\| \d+ \|/.test(l)).length === 51);
+  const piped = V.buildCollection({ items: [mkItem(ID, { video: { videoId: ID, title: 'a|b\nc', channel: 'c', durationText: '', uploadDate: '', description: '' } })], failures: [], url: 'u', fetchedAt: '2026-12-11' });
+  ok('表格 | 转义 + 换行压单行', piped.md.indexOf('a\\|b c') >= 0);
+  const clean = V.buildCollection({ items: [mkItem(ID)], failures: [], url: 'u', fetchedAt: '2026-12-11' });
+  ok('无失败 → 不出现未完成小节', clean.md.indexOf('## 未完成') < 0);
+
+  /* ── AC1 条目正文：字幕节选 / 40 行上限 / 6000 码点截断 / 无文字四态（T5 新增）──────
+   * std: STD-004 | RFC 2119/8174 | 「未取到」不得写成「没有」；截断标记必须自证
+   * std: STD-011 | CommonMark 0.30 + GFM | `###` 三级标题 + 嵌套列表项
+   */
+  const bodyOf = (doc) => {
+    const parts = doc.md.split('\n## ');
+    const sec = parts[parts.length - 1] || '';
+    // 去掉 `## 标题` 首行与其后的空行，只留「- 频道 …」起的正文
+    return sec.split('\n').slice(1).join('\n').replace(/^\n+/, '').replace(/\s+$/, '');
+  };
+  const capSeg = (n, textOf) => Array.from({ length: n }, (_, i) => ({ start: i * 2, text: textOf(i) }));
+  const capDoc = V.buildCollection({
+    items: [mkItem(ID, { caption: { lang: 'en', kind: 'manual', count: 2, segments: [{ start: 0, text: 'hello' }, { start: 2, text: 'world' }] } })],
+    failures: [], url: 'u', fetchedAt: '2026-12-11',
+  });
+  ok('AC1 有字幕 → ### 字幕（节选）小节', capDoc.md.indexOf('### 字幕（节选）') >= 0);
+  ok('AC1 有字幕 → [0:00] hello 节选行', /^ {2}- \[0:00\] hello$/m.test(capDoc.md), bodyOf(capDoc).slice(0, 120));
+  const cap55 = V.buildCollection({
+    items: [mkItem(ID, { caption: { lang: 'en', kind: 'manual', count: 55, segments: capSeg(55, (i) => '第' + i + '句') } })],
+    failures: [], url: 'u', fetchedAt: '2026-12-11',
+  });
+  eq('AC1 节选最多 40 行', bodyOf(cap55).split('\n').filter((l) => /^ {2}- \[/.test(l)).length, 40);
+  ok('AC1 超出部分报剩余行数', bodyOf(cap55).indexOf('另有 15 行未列出') >= 0);
+  const capLong = V.buildCollection({
+    items: [mkItem(ID, { caption: { lang: 'en', kind: 'manual', count: 40, segments: capSeg(40, () => '长'.repeat(200)) } })],
+    failures: [], url: 'u', fetchedAt: '2026-12-11',
+  });
+  ok('AC1 超长 → …（已截断）', capLong.md.indexOf('…（已截断）') >= 0);
+  ok('AC1 单条正文 ≤ 6000 码点', Array.from(bodyOf(capLong)).length <= 6000, 'len=' + Array.from(bodyOf(capLong)).length);
+  const unconf = V.buildCollection({
+    items: [mkItem(ID, { transcript: { requested: true, ok: false, unconfigured: true } })],
+    failures: [], url: 'u', fetchedAt: '2026-12-11',
+  });
+  ok('AC1 未配置 → 原因行 + 既有提醒行',
+    unconf.md.indexOf('（未取到文字，原因：未配置后端') >= 0 && unconf.md.indexOf(V.TRANSCRIPT_UNCONFIGURED_NOTE) >= 0);
+  const noTrack = V.buildCollection({ items: [mkItem(ID)], failures: [], url: 'u', fetchedAt: '2026-12-11' });
+  ok('AC1 无字幕也没发起 → 说清原因', noTrack.md.indexOf('（未取到文字，原因：本条没有字幕轨') >= 0);
+  const asrOk = V.buildCollection({
+    items: [mkItem(ID, { transcript: { requested: true, ok: true, segments: [{ start: 0, text: 'asr-0' }] } })],
+    failures: [], url: 'u', fetchedAt: '2026-12-11',
+  });
+  ok('AC1 ASR 成功 → 逐字稿行 + 节选', asrOk.md.indexOf('逐字稿：1 段（asr）') >= 0 && /^ {2}- \[0:00\] asr-0$/m.test(asrOk.md));
+
+  /* ── AC2 风控边界：裸数字不是证据（T5 新增）
+   * std: STD-057 | RFC 9110 | 状态码只在「HTTP/状态码 + 4xx」上下文里算证据
+   */
+  eq('AC2 反例 412/4290/1403/速度 429 → 不熔断',
+    ['412', '4290', '1403', '速度 429'].map((t) => V.breakerState(1, t).stop), [false, false, false, false]);
+  eq('AC2 HTTP 429 / 状态码 403 仍 risk',
+    [V.breakerState(1, 'HTTP 429').kind, V.breakerState(1, '状态码 403').kind], ['risk', 'risk']);
+
+  /* ── AC3 listMatch 六分支（T5 新增）
+   * std: STD-005 | OWASP ASVS 4.0.3 V5 | fail-closed：非法/不一致/混入/无证据一律 false
+   */
+  eq('AC3 listId 一致 → ok', V.listMatch('PLabcdefghij', 'PLabcdefghij').ok, true);
+  eq('AC3 listId 不一致 → page-list-differs',
+    [V.listMatch('PLabcdefghij', 'PLzzzzzzzzzz').ok, V.listMatch('PLabcdefghij', 'PLzzzzzzzzzz').reason], [false, 'page-list-differs']);
+  eq('AC3 只有 DOM 证据且全部一致 → ok', V.listMatch('PLabcdefghij', '', ['PLabcdefghij']).ok, true);
+  eq('AC3 DOM 只有别的列表 → dom-list-missing', V.listMatch('PLabcdefghij', '', ['PLzzzzzzzzzz']).reason, 'dom-list-missing');
+  eq('AC3 DOM 混入别的列表 → dom-list-mixed', V.listMatch('PLabcdefghij', '', ['PLabcdefghij', 'PLzzzzzzzzzz']).reason, 'dom-list-mixed');
+  eq('AC3 两侧无证据 → no-identity', V.listMatch('PLabcdefghij', '', []).reason, 'no-identity');
+  eq('AC3 want 非法 → want-invalid', V.listMatch('bad', 'PLabcdefghij').reason, 'want-invalid');
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [18] 页面枚举 youtubePlaylistIds（AC2/AC6/AC7）：假 DOM + location.search
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[18] 注入层 PAGE.youtubePlaylistIds：假 DOM / listId / 停止条件 / 只读');
+{
+  const PL = 'PLabcdefghij';
+  const mkId = (i) => 'A' + String(i).padStart(10, '0');
+  function ytListEnv(cfg = {}) {
+    const rounds = (cfg.rounds || []).slice();
+    const initial = (cfg.initial || []).slice();
+    const anchors = [];
+    let top = 0;
+    const el = {
+      scrollHeight: cfg.scrollHeight == null ? 100000 : cfg.scrollHeight,
+      clientHeight: cfg.clientHeight == null ? 100 : cfg.clientHeight,
+    };
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get() { return top; },
+      set(v) {
+        if (cfg.readonly) return;
+        top = v;
+        const g = rounds.shift();
+        if (g) for (const h of g) anchors.push(h);
+      },
+    });
+    const s = {
+      console, URL, setTimeout, Promise,
+      getComputedStyle: () => ({ overflowY: 'auto' }),
+      document: {
+        documentElement: el,
+        scrollingElement: el,
+        body: { innerText: cfg.bodyText || '' },
+        querySelectorAll: () => initial.concat(anchors).map((h) => ({ getAttribute: () => h })),
+      },
+      window: {},
+      location: { pathname: '/playlist', search: cfg.search === undefined ? '?list=' + PL : cfg.search },
+    };
+    s.globalThis = s;
+    vm.createContext(s);
+    vm.runInContext(pageCode, s);
+    return s.PAGE;
+  }
+  const watch = (id) => 'https://www.youtube.com/watch?v=' + id + '&list=' + PL + '&index=2';
+
+  ok('PAGE.youtubePlaylistIds 是函数', typeof ytListEnv().youtubePlaylistIds === 'function');
+  ok('既有注入函数仍在', ['youtubePlayer', 'youtubeCaptionText', 'youtubeMedia', 'snapshotPage', 'biliListIds']
+    .every((k) => typeof ytListEnv()[k] === 'function'));
+
+  const r1 = await ytListEnv({ rounds: [[watch(ID), watch('dQw4w9WgXcQ')], [watch(ID), watch('GT-D4n2jaVA')]], scrollHeight: 320 })
+    .youtubePlaylistIds(20, { limit: 0, delayMs: 0 });
+  eq('去重保序', r1.ids, [ID, 'dQw4w9WgXcQ', 'GT-D4n2jaVA']);
+  eq('返回 listId', r1.listId, PL);
+  ok('返回形状', r1.ok === true && typeof r1.scanned === 'number' && typeof r1.atEnd === 'boolean');
+
+  const r2 = await ytListEnv({ rounds: [[watch(ID), watch('dQw4w9WgXcQ'), watch('GT-D4n2jaVA')]] }).youtubePlaylistIds(20, { limit: 2, delayMs: 0 });
+  eq('limit 提前停 ids / reason', [r2.ids, r2.reason], [[ID, 'dQw4w9WgXcQ'], '达到上限']);
+
+  const r3 = await ytListEnv({ rounds: [[watch(ID)]], scrollHeight: 300, clientHeight: 100 }).youtubePlaylistIds(20, { delayMs: 0 });
+  eq('已到底', [r3.ids, r3.atEnd, r3.reason], [[ID], true, '已到底']);
+
+  eq('无法滚动', (await ytListEnv({ readonly: true }).youtubePlaylistIds(20, { delayMs: 0 })).reason, '无法滚动');
+  eq('连续 5 轮无新增', (await ytListEnv({}).youtubePlaylistIds(20, { delayMs: 0 })).reason, '连续 5 轮无新增');
+
+  const noDoc = { console, URL, setTimeout, Promise };
+  noDoc.globalThis = noDoc;
+  vm.createContext(noDoc);
+  vm.runInContext(pageCode, noDoc);
+  const r6 = await noDoc.PAGE.youtubePlaylistIds(3, { delayMs: 0 });
+  ok('无 document → __err', !!r6 && typeof r6.__err === 'string' && /不在 YouTube 页面/.test(r6.__err), r6 && r6.__err);
+
+  const r7 = await ytListEnv({}).youtubePlaylistIds(99, { delayMs: 0 });
+  ok('maxScroll 夹 1..20', r7.scanned >= 1 && r7.scanned <= 20, 'scanned=' + r7.scanned);
+  const manyRounds = Array.from({ length: 25 }, (_, i) => [watch(mkId(i + 1))]);
+  const r8 = await ytListEnv({ rounds: manyRounds, scrollHeight: 10000000 }).youtubePlaylistIds(0, { limit: 0, delayMs: 0 });
+  eq('maxScroll 0 = 不限（跑满 25 轮）', r8.ids.length, 25);
+
+  eq('登录/人机验证 → login', [ (await ytListEnv({ bodyText: "Sign in to confirm you're not a bot" }).youtubePlaylistIds(5, { delayMs: 0 })).login, 'login' ], [true, 'login']);
+  eq('403 → risk', (await ytListEnv({ bodyText: 'HTTP 403 too many requests' }).youtubePlaylistIds(5, { delayMs: 0 })).risk, true);
+
+  // AC3 列表身份：属于其它 list 的锚点被丢弃，只计数 foreign；listIds 只含本列表（T5 新增）
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | 源头过滤：已知本页 list 时其它 list 的锚点不抽 id
+  const FOREIGN_ID = 'Foreign0001';
+  const rf1 = await ytListEnv({
+    rounds: [[watch(ID), 'https://www.youtube.com/watch?v=' + FOREIGN_ID + '&list=PLzzzzzzzzzz', watch('dQw4w9WgXcQ')]],
+  }).youtubePlaylistIds(20, { delayMs: 0 });
+  eq('其它列表的锚点不进 ids', rf1.ids, [ID, 'dQw4w9WgXcQ']);
+  ok('foreign 计数 ≥ 1', rf1.foreign === 1, 'foreign=' + rf1.foreign);
+  eq('listIds 只含本列表', rf1.listIds, [PL]);
+
+  const src = String(ytListEnv().youtubePlaylistIds);
+  for (const bad of ['.click(', 'dispatchEvent(', 'innerHTML =', 'removeChild(']) ok('只读：源码不含 ' + bad, src.indexOf(bad) < 0);
+  ok('源码不引用宿主对象（VIDEO / PAGE.）', src.indexOf('VIDEO') < 0 && src.indexOf('PAGE.') < 0);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [19] 宿主集成 youtube_collection（AC2/AC3/AC4/AC5/AC6）：schema / 单文件 / 续跑 / 熔断 / 未配置
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[19] 宿主层：youtube_collection 流水线（宿主桩 + 字幕 XML）');
+{
+  const PL = 'PLabcdefghij';
+  const ID2 = 'dQw4w9WgXcQ';
+  const ID3 = 'GT-D4n2jaVA';
+  const LIST = 'https://www.youtube.com/playlist?list=' + PL;
+  const XML = '<transcript><text start="0" dur="1">hello</text><text start="2" dur="1">world</text></transcript>';
+  const keyOf = (u) => V.collectionKey(u);
+
+  function ytHost(cfg = {}) {
+    const store = Object.assign({}, cfg.store || {});
+    const state = { saved: [], removedKeys: [], created: [], removed: [], inject: [], sleeps: [], fetchCalls: [] };
+    const existing = cfg.existingTabs || [{ id: 1, status: 'complete', url: LIST }];
+    const tabs = {
+      query: async () => existing,
+      get: async (id) => {
+        const hit = existing.find((t) => t.id === id);
+        if (hit) return hit;
+        const made = state.created.find((c) => c.id === id);
+        return made ? { id, status: 'complete', url: made.url } : { id, status: 'complete', url: LIST };
+      },
+      create: async (o) => { const id = 100 + state.created.length; state.created.push({ id, url: (o && o.url) || '' }); return { id }; },
+      update: async () => ({}),
+      remove: async (id) => { state.removed.push(id); },
+    };
+    const chromeStub = {
+      tabs,
+      windows: { getLastFocused: async () => ({ id: 1 }), get: async () => ({ id: 1 }) },
+      scripting: {
+        executeScript: async (req) => {
+          const name = req.func && req.func.name;
+          state.inject.push({ name, arg: req.args && req.args[0], world: req.world });
+          if (name === 'youtubePlaylistIds') {
+            return [{ result: {
+              ok: true, ids: (cfg.ids || []).slice(), scanned: 1, atEnd: false, noNewRounds: 0, reason: '轮次上限',
+              // 列表身份证据（AC3）：默认本列表，用例可覆盖成「页面其实是别的列表」
+              listId: cfg.listId === undefined ? PL : cfg.listId,
+              listIds: cfg.listIds || [PL],
+            } }];
+          }
+          if (name === 'youtubePlayer') {
+            const id = String(req.args[0]);
+            const r = cfg.playerFor ? cfg.playerFor(id) : null;
+            if (r && r.__err) return [{ result: r }];
+            return [{
+              result: r || {
+                ok: true, playability: 'OK', title: 'T ' + id, channel: 'C',
+                tracks: [{ lang: 'en', kind: '', baseUrl: 'https://www.youtube.com/api/timedtext?v=' + id }],
+                lengthSeconds: 60, uploadDate: '2024-01-01', description: 'D',
+              },
+            }];
+          }
+          if (name === 'youtubeCaptionText') return [{ result: { ok: true, text: XML } }];
+          return [{ result: { ok: true } }];
+        },
+      },
+    };
+    if (cfg.storage !== false) {
+      chromeStub.storage = {
+        local: {
+          get: async (k) => ({ [k]: store[k] }),
+          set: async (obj) => { Object.assign(store, obj); },
+          remove: async (k) => { delete store[k]; state.removedKeys.push(k); },
+        },
+      };
+    }
+    let vnow = 1700000000000;
+    const FakeDate = class extends Date { static now() { return vnow; } };
+    const s = {
+      console, URL, setTimeout, clearTimeout, AbortController, Date: FakeDate, chrome: chromeStub,
+      fetch: async (u, i) => {
+        state.fetchCalls.push({ u: String(u), i: i || {} });
+        if (cfg.fetchImpl) return cfg.fetchImpl(String(u), i || {}, state);
+        return { ok: true, status: 200, text: async () => XML, json: async () => ({}) };
+      },
+    };
+    s.globalThis = s;
+    vm.createContext(s);
+    for (const f of [videoCode, pageCode, hostCode]) vm.runInContext(f, s);
+    const host = s.CHROME_HOST.makeHost({
+      getDouyinBackend: () => ({ base: '', token: '' }),
+      sleep: (ms) => { state.sleeps.push(ms); vnow += Number(ms) || 0; return Promise.resolve(); },
+      now: () => vnow,
+      saveNote: (md, name) => state.saved.push({ md, name }),
+      onLog: () => {},
+    });
+    return { host, state, store, tool: host.tools.find((t) => t.name === 'youtube_collection'), listUrl: LIST };
+  }
+  async function runTool(env, input) {
+    if (!env.tool) throw new Error('工具未注册：youtube_collection');
+    try { return { ok: true, out: await env.tool.run(input || {}, {}) }; }
+    catch (err) { return { ok: false, msg: String((err && err.message) || err) }; }
+  }
+  const playerCalls = (st) => st.inject.filter((x) => x.name === 'youtubePlayer').map((x) => x.arg);
+
+  // 注册 / schema
+  {
+    const env = ytHost({ ids: [] });
+    ok('youtube_collection 已注册', !!env.tool);
+    const p = env.tool.input_schema.properties || {};
+    eq('schema 4 属性类型', [p.url && p.url.type, p.limit && p.limit.type, p.intervalMs && p.intervalMs.type, p.reset && p.reset.type],
+      ['string', 'integer', 'integer', 'boolean']);
+    ok('required 空数组', Array.isArray(env.tool.input_schema.required) && env.tool.input_schema.required.length === 0);
+    const d = env.tool.description || '';
+    ok('描述含字幕优先 / ASR / 只读', /字幕优先/.test(d) && /ASR/.test(d) && /只读/.test(d));
+    ok('reset 描述写明不动 youtube:seen', /youtube:seen/.test(p.reset.description));
+  }
+  // 成功 2 条（字幕路径）
+  {
+    const env = ytHost({ ids: [ID, ID2] });
+    const r = await runTool(env, {});
+    ok('成功', r.ok === true, r.ok ? '' : r.msg);
+    eq('saveNote 恰好一次', env.state.saved.length, 1);
+    ok('文件名 ^YouTube 合集 - 2条 - date.md$', /^YouTube 合集 - 2条 - \d{4}-\d{2}-\d{2}\.md$/.test(env.state.saved[0].name), env.state.saved[0].name);
+    const md = env.state.saved[0].md;
+    eq('目录 + 2 个视频小节', (md.match(/^## /gm) || []).length, 3);
+    ok('字幕行 字幕：en（manual）· 2 段', md.indexOf('字幕：en（manual）· 2 段') >= 0);
+    // AC1：字幕正文真的落到 md（不是只写段数）
+    ok('md 含 ### 字幕（节选）小节', md.indexOf('### 字幕（节选）') >= 0);
+    ok('md 含 [0:00] hello 节选行', /^ {2}- \[0:00\] hello$/m.test(md), md.split('\n').filter((l) => l.indexOf('hello') >= 0).join(' | '));
+    eq('逐条注入 youtubePlayer', playerCalls(env.state), [ID, ID2]);
+    ok('摘要行固定', /成功 2 · 未完成 0/.test(r.out), r.out.split('\n')[1]);
+  }
+  // AC3 闸门：页面 listId 与链接不一致 → 报「列表不匹配」，不抓取、不落盘、不重试
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | fail-closed
+  {
+    const env = ytHost({ ids: [ID], listId: 'PLzzzzzzzzzz' });
+    const r = await runTool(env, {});
+    ok('AC3 列表不匹配 → ok:false', r.ok === false, r.ok ? 'unexpected ok' : '');
+    ok('AC3 错误文案含「列表不匹配」', r.ok === false && r.msg.indexOf('列表不匹配') >= 0, r.msg);
+    eq('AC3 不匹配不落盘', env.state.saved.length, 0);
+    eq('AC3 不匹配不抓取（零 youtubePlayer）', playerCalls(env.state), []);
+    eq('AC3 不匹配不重试（只注入 1 次枚举）', env.state.inject.filter((x) => x.name === 'youtubePlaylistIds').length, 1);
+  }
+  // AC3 兜底标签页：没有可复用标签页 + watch 入参 → 打开规范列表页
+  {
+    const watchUrl = 'https://www.youtube.com/watch?v=' + ID + '&list=' + PL;
+    const env = ytHost({ ids: [ID], existingTabs: [] });
+    const r = await runTool(env, { url: watchUrl });
+    ok('watch 入参也能跑通', r.ok === true, r.ok ? '' : r.msg);
+    eq('兜底打开规范列表页', env.state.created.length ? env.state.created[0].url : '', 'https://www.youtube.com/playlist?list=' + PL);
+  }
+  // 续跑：进度已有 1 条
+  {
+    const key = keyOf(LIST);
+    const env = ytHost({ ids: [ID, ID2], store: { [key]: { v: 1, url: LIST, done: [ID], updatedAt: '2026-01-01T00:00:00.000Z' } } });
+    await runTool(env, {});
+    eq('只抓未完成的第 2 条', playerCalls(env.state), [ID2]);
+    eq('仍只落一个文件', env.state.saved.length, 1);
+    const r2 = await runTool(env, {});
+    ok('第二次 → 全部已完成', /全部已完成/.test(r2.out), r2.out.slice(0, 40));
+    eq('全部已完成不再下载', env.state.saved.length, 1);
+  }
+  // 熔断 LOGIN_REQUIRED
+  {
+    const env = ytHost({ ids: [ID, ID2, ID3], playerFor: () => ({ ok: false, playability: 'LOGIN_REQUIRED' }) });
+    const r = await runTool(env, {});
+    eq('登录墙 → 第 1 条即停', playerCalls(env.state).length, 1);
+    ok('md 含「后续 2 条未尝试」', env.state.saved[0].md.indexOf('后续 2 条未尝试') >= 0);
+    ok('摘要含停止原因（需要登录）', /停止原因：/.test(r.out) && /需要登录/.test(r.out));
+  }
+  // 无字幕且未配置 → 条目写「未配置」，零 ASR 请求
+  {
+    const env = ytHost({
+      ids: [ID],
+      // 不返回 playability: 'OK' → 不触发 captureYouTube 的 3 次重试；tracks 空 + 有标题 = 确认无字幕
+      playerFor: () => ({ ok: true, title: 'T', channel: 'C', tracks: [], lengthSeconds: 60 }),
+    });
+    const r = await runTool(env, {});
+    ok('未配置 → 条目写提醒', r.ok === true && env.state.saved[0].md.indexOf(V.TRANSCRIPT_UNCONFIGURED_NOTE) >= 0, r.ok ? '' : r.msg);
+    ok('未配置 → 零 ASR 请求', env.state.fetchCalls.every((c) => c.u.indexOf('/v1/transcribe') < 0));
+  }
+  // 限速
+  {
+    const env = ytHost({ ids: [ID, ID2] });
+    await runTool(env, { intervalMs: 0 });
+    ok('intervalMs=0 → 仍 ≥1500ms', env.state.sleeps.length >= 1 && env.state.sleeps.every((ms) => ms >= 1500), JSON.stringify(env.state.sleeps));
+  }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [20] 闸门：不加载 lib/video.js 时不注册 youtube_collection（与 test-host 的 17 同口径）
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[20] 闸门：youtube_collection 跟随 if (VIDEO)');
+{
+  const chromeStub = {
+    tabs: { query: async () => [], get: async () => null, create: async () => ({ id: 1 }), update: async () => ({}), remove: async () => {} },
+    windows: { getLastFocused: async () => ({ id: 1 }), get: async () => ({ id: 1 }) },
+    scripting: { executeScript: async () => [{ result: { ok: true } }] },
+    storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+  };
+  const s = { console, URL, setTimeout, clearTimeout, AbortController, chrome: chromeStub, fetch: async () => ({ ok: true, text: async () => '' }) };
+  s.globalThis = s;
+  vm.createContext(s);
+  for (const f of [pageCode, hostCode]) vm.runInContext(f, s);
+  const host = s.CHROME_HOST.makeHost({});
+  eq('不加载 lib/video.js → 17 个工具（基线不变）', host.tools.length, 17);
+  ok('不加载 lib/video.js → 无 youtube_collection', !host.tools.some((t) => t.name === 'youtube_collection'));
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [21] 文档（AC9）：youtube skill 合集小节 + HANDOFF / README 记录
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[21] 文档：skill「合集」小节 / HANDOFF / README');
+{
+  const skill = await readFile('skills/youtube-to-markdown.md', 'utf8');
+  ok('skill 含「## 合集」', skill.indexOf('## 合集') >= 0);
+  for (const w of ['默认不限量', '2500', '1500', '跳过重复', 'reset', '熔断', 'youtube_collection']) {
+    ok('skill 含「' + w + '」', skill.indexOf(w) >= 0);
+  }
+  ok('skill 写明字幕优先 / ASR / 只读', /字幕优先/.test(skill) && /ASR/.test(skill) && /只读/.test(skill));
+  const handoff = await readFile('docs/HANDOFF.md', 'utf8');
+  ok('HANDOFF 含两工具与 30',
+    handoff.indexOf('bili_collection') >= 0 && handoff.indexOf('youtube_collection') >= 0 && handoff.indexOf('30') >= 0);
+  const readme = await readFile('README.md', 'utf8');
+  ok('README 含两个合集工具', readme.indexOf('bili_collection') >= 0 && readme.indexOf('youtube_collection') >= 0);
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

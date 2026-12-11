@@ -558,9 +558,9 @@ console.log('\n[7] 宿主层：工具注册 / 短链 / 身份 / 转写 / OCR / �
   }
 
   // 工具注册：独立闸门
-  eq('只加载 bilibili → 19 个工具', loadHost().host.tools.length, 19);
+  eq('只加载 bilibili → 20 个工具', loadHost().host.tools.length, 20);
   eq('不带 bilibili / douyin → 17 个工具', loadHost({ bilibili: false, douyin: false }).host.tools.length, 17);
-  eq('douyin + bilibili → 25 个工具', loadHost({ douyin: true }).host.tools.length, 25);
+  eq('douyin + bilibili → 26 个工具', loadHost({ douyin: true }).host.tools.length, 26);
   ok('bili_info / bili_note 已注册', ['bili_info', 'bili_note'].every((n) => !!loadHost().tool(n)));
 
   {
@@ -749,6 +749,516 @@ console.log('\n[8] skill bilibili-to-markdown / index.json / sidepanel 挂载顺
   const atHost = html.indexOf('src="lib/host-chrome.js"');
   ok('sidepanel 挂载 lib/bilibili.js', atBili > 0);
   ok('bilibili.js 在 host-chrome.js 之前', atBili > 0 && atHost > 0 && atBili < atHost);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [9] 合集纯函数（AC1/AC3/AC4/AC7）：列表归一 / BV 去重 / 去重索引 / 进度 / 熔断 / md 组装
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[9] 合集纯函数：列表归一 / BV / 去重 / 进度 / 熔断 / 合集 md');
+{
+  const mkBv = (i) => 'BV1' + String(i).padStart(8, '0') + 'x';
+  const LIST = 'https://space.bilibili.com/12345/lists/678?type=season';
+  const LIST_NOISY = 'https://space.bilibili.com/12345/lists/678?type=season&spm_id_from=333.999&vd_source=abc&utm_source=x#foo';
+  const LIST_REORDER = 'https://space.bilibili.com/12345/lists/678?spm_id_from=1&type=season';
+  const SERIES = 'https://space.bilibili.com/12345/channel/seriesdetail?sid=99';
+
+  // 列表 URL 白名单 / 归一 / key
+  ok('isListUrl 认 lists', B.isListUrl(LIST) === true);
+  ok('isListUrl 认 seriesdetail / collectiondetail',
+    B.isListUrl(SERIES) === true && B.isListUrl('https://space.bilibili.com/1/channel/collectiondetail?sid=2') === true);
+  ok('isListUrl 拒绝单作品 / 番剧 / 空间整页 / 搜索 / 外域',
+    !B.isListUrl('https://www.bilibili.com/video/' + BV)
+    && !B.isListUrl('https://www.bilibili.com/bangumi/play/ep1')
+    && !B.isListUrl('https://www.bilibili.com/cheese/play/ss1')
+    && !B.isListUrl('https://space.bilibili.com/12345')
+    && !B.isListUrl('https://search.bilibili.com/all?keyword=x')
+    && !B.isListUrl('https://space.bilibili.com.evil.example/1/lists/2'));
+  ok('isListUrl 无协议也能认', B.isListUrl('space.bilibili.com/12345/lists/678') === true);
+  const key = B.collectionKey(LIST);
+  ok('collectionKey 形态 bili:collection:<8hex>', /^bili:collection:[0-9a-f]{8}$/.test(key), key);
+  eq('易变参数 / 顺序 / hash 不影响归一', B.normListUrl(LIST_NOISY), B.normListUrl(LIST));
+  eq('参数顺序不影响归一', B.normListUrl(LIST_REORDER), B.normListUrl(LIST));
+  eq('重新排序后 key 不变', B.collectionKey(LIST_NOISY), key);
+  ok('不同列表 → 不同 key', B.collectionKey(SERIES) !== key);
+  eq('非列表 → 空 key', B.collectionKey('https://www.bilibili.com/video/' + BV), '');
+  eq('空 / 垃圾 → 空 key', [B.collectionKey(''), B.collectionKey('foo'), B.collectionKey(null)], ['', '', '']);
+  ok('normListUrl 不带协议、去尾斜杠',
+    B.normListUrl('https://space.bilibili.com/12345/lists/678/?type=season').indexOf('://') < 0
+    && B.normListUrl('https://space.bilibili.com/12345/lists/678/?type=season') === 'space.bilibili.com/12345/lists/678?type=season');
+
+  // BV 归一
+  eq('绝对 / 协议相对 / 裸 BV / 脏值 / 重复 → 去重保序',
+    B.normalizeListIdsAll([
+      'https://www.bilibili.com/video/' + BV + '?spm_id_from=333.999',
+      '//www.bilibili.com/video/' + BV2,
+      BV2, OTHER, 'https://example.com/x', null, {}, 5, '',
+    ]),
+    [BV, BV2, OTHER]);
+  const many = Array.from({ length: 600 }, (_, i) => mkBv(i));
+  eq('limit 缺省 = 不限', B.normalizeListIds(many).length, 600);
+  eq('limit 0 = 不限', B.normalizeListIds(many, 0).length, 600);
+  eq('limit 2 = 2', B.normalizeListIds(many, 2).length, 2);
+  eq('limit 1000 夹 500', B.normalizeListIds(many, 1000).length, 500);
+  eq("limit '' / NaN / 负数 → 不限", [B.normalizeListIds(many, '').length, B.normalizeListIds(many, 'x').length, B.normalizeListIds(many, -3).length], [600, 600, 600]);
+  ok('脏输入不抛错', Array.isArray(B.normalizeListIds('not-array')));
+
+  // 去重索引三件套
+  eq('filterSeen 脏 seen 当空索引', B.filterSeen([BV, BV2], null), { kept: [BV, BV2], skipped: 0 });
+  eq('filterSeen 跳过已见（值必须是对象）',
+    B.filterSeen([BV, BV2], { [BV]: { title: 't' }, [BV2]: 'oops' }), { kept: [BV2], skipped: 1 });
+  const merged = B.mergeSeen({}, [
+    { id: BV, title: '旧', fetchedAt: '2026-01-01T00:00:00.000Z', listKey: 'k1' },
+    { id: BV, title: '新', fetchedAt: '2026-02-01T00:00:00.000Z', listKey: 'k2' },
+    { id: 'not-a-bv', title: 'x' },
+  ]);
+  eq('mergeSeen 首次 listKey 保留、title 刷新', [merged[BV].listKey, merged[BV].title], ['k1', '新']);
+  eq('mergeSeen 拒绝非法 id', Object.keys(merged).length, 1);
+  const seen5 = {};
+  for (let i = 0; i < 5; i++) seen5[mkBv(i)] = { title: 't' + i, fetchedAt: '2026-01-0' + (i + 1) + 'T00:00:00Z', listKey: 'k' };
+  eq('pruneSeen 保留最新 2 条', Object.keys(B.pruneSeen(seen5, 2)).sort(), [mkBv(3), mkBv(4)].sort());
+  eq('pruneSeen <=0 → 空', B.pruneSeen(seen5, 0), {});
+  eq('pruneSeen 脏值 → 空', B.pruneSeen(null, 5), {});
+  const big = {};
+  for (let i = 0; i < 5005; i++) big[mkBv(i)] = { title: '', fetchedAt: new Date(1700000000000 + i * 1000).toISOString(), listKey: '' };
+  eq('pruneSeen 默认上限 5000', Object.keys(B.pruneSeen(big)).length, 5000);
+
+  // 进度
+  eq('pendingIds 去掉已完成、保持顺序', B.pendingIds([BV, BV2, OTHER], { v: 1, done: [BV2] }), [BV, OTHER]);
+  eq('pendingIds 垃圾进度 → 全返回', [B.pendingIds([BV], null), B.pendingIds([BV], { done: 'x' })], [[BV], [BV]]);
+  const p1 = B.mergeProgress(null, [BV], { url: 'u', at: 't1' });
+  eq('首次合并', p1, { v: 1, url: 'u', done: [BV], updatedAt: 't1' });
+  eq('并集幂等 + 保持首次顺序', B.mergeProgress(p1, [BV2, BV], { at: 't2' }).done, [BV, BV2]);
+  eq('垃圾 prev 容错', B.mergeProgress({ done: 'x' }, [BV], {}).done, [BV]);
+
+  // 熔断
+  eq('风控 → risk', [B.breakerState(1, '被风控拦截：验证码').kind, B.breakerState(1, '访问过于频繁 412').kind], ['risk', 'risk']);
+  eq('登录 → login', B.breakerState(1, '需要登录：请先登录').kind, 'login');
+  eq('登录优先于风控（同一消息含两者）', B.breakerState(1, '需要登录 403').kind, 'login');
+  // AC2：裸数字不是风控证据，只有「HTTP/状态码 + 412/429」与明确短语才算（T6 新增）
+  // std: STD-057 | RFC 9110 | 状态码需要语义上下文；反例集与 AC2 原文逐字一致
+  eq('风控反例 412/4290/1403/速度 429 → 不触发',
+    ['412', '4290', '1403', '速度 429'].map((t) => B.breakerState(1, t).stop), [false, false, false, false]);
+  eq('HTTP 412 仍触发', B.breakerState(1, 'HTTP 412').kind, 'risk');
+  eq('状态码 429 仍触发', B.breakerState(1, '状态码 429').kind, 'risk');
+  eq('短语仍触发', [B.breakerState(1, '访问过于频繁').kind, B.breakerState(1, '验证码').kind], ['risk', 'risk']);
+  eq('登录优先于 HTTP 403', B.breakerState(1, '需要登录 HTTP 403').kind, 'login');
+  eq('连续 3 → fails', [B.breakerState(3, '页面结构变更').stop, B.breakerState(3, 'x').kind], [true, 'fails']);
+  eq('连续 2 不停', B.breakerState(2, '页面结构变更').stop, false);
+  eq('脏 consecutive 收敛', B.breakerState('3', 'x').kind, 'fails');
+  eq('0 次 + 空错误 → 不停', B.breakerState(0, undefined), { stop: false, kind: '', reason: '' });
+  ok('风控 reason 是中文且不回显英文原文', /被风控拦截/.test(B.breakerState(1, '风控').reason) && !/[A-Za-z]{4,}/.test(B.breakerState(1, '风控').reason));
+
+  // 合集 md 组装
+  const infoA = {
+    bvid: BV, title: '标题 A', owner: { mid: '42', name: '某UP' }, desc: '这是简介', duration: 1801, pubDate: '2023-11-15',
+    stat: { view: 12000, danmaku: 3, reply: 4, favorite: 5, coin: 6, like: 7, share: 8 },
+    statsKnown: true,
+    statsFound: { view: true, danmaku: true, reply: true, favorite: true, coin: true, like: true, share: true },
+  };
+  const infoB = { bvid: BV2, title: '', owner: {}, statsKnown: false, duration: 0, pubDate: '' };
+  const doc = B.buildCollection({
+    items: [{ info: infoA, comments: [{ text: '第一条评论' }] }, { info: infoB, comments: [], commentsReason: '评论区未加载' }],
+    failures: [{ id: OTHER, error: '被风控拦截：x' }],
+    url: LIST,
+    fetchedAt: '2026-12-11',
+    stopReason: '被风控拦截：x',
+    untried: 2,
+  });
+  const md = doc.md;
+  ok('文件名 ^B站合集 - N条 - date.md$', /^B站合集 - 2条 - \d{4}-\d{2}-\d{2}\.md$/.test(doc.fileName), doc.fileName);
+  eq('frontmatter 6 键顺序', md.split('\n---\n')[0].split('\n').slice(1).map((l) => l.split(':')[0]),
+    ['title', 'collection_url', 'fetched', 'count', 'skipped_duplicates', 'source']);
+  ok('title / count / source', md.indexOf('title: "B站合集 - 2条 - 2026-12-11"') >= 0 && /^count: 2$/m.test(md) && md.indexOf('source: "bilibili-collection"') >= 0);
+  ok('目录表头 + 2 行', md.indexOf('| # | 标题 | BV号 |') >= 0 && md.split('\n').filter((l) => /^\| \d+ \|/.test(l)).length === 2);
+  ok('空标题 → B站视频 <id>', md.indexOf('B站视频 ' + BV2) >= 0);
+  ok('数据行逐项 + 评论摘要', md.indexOf('播放 1.2 万') >= 0 && md.indexOf('评论摘要：1 条（最新：第一条评论）') >= 0);
+  ok('0 评论 → 带原因', md.indexOf('评论摘要：0 条（评论区未加载）') >= 0);
+  ok('未完成小节：失败逐条 + 未尝试', md.indexOf('## 未完成') >= 0 && md.indexOf('- ' + OTHER + '：被风控拦截：x') >= 0 && md.indexOf('- （后续 2 条未尝试：被风控拦截：x）') >= 0);
+  const clean = B.buildCollection({ items: [{ info: infoA, comments: [] }], failures: [], url: LIST, fetchedAt: '2026-12-11' });
+  ok('无失败且无未尝试 → 不出现未完成小节', clean.md.indexOf('## 未完成') < 0);
+  ok('未知统计写「未取到」不写 0', clean.md.indexOf('- 数据：') >= 0
+    && B.buildCollection({ items: [{ info: infoB, comments: [] }], failures: [], url: LIST, fetchedAt: '2026-12-11' }).md.indexOf('- 数据：未取到') >= 0);
+  const partial = B.buildCollection({
+    items: [{ info: Object.assign({}, infoA, { statsKnown: true, statsFound: { view: false, danmaku: false, reply: false, favorite: false, coin: false, like: true, share: false } }), comments: [] }],
+    failures: [], url: LIST, fetchedAt: '2026-12-11',
+  });
+  ok('部分已知 → 缺失项写「未取到」、已知项写数值', partial.md.indexOf('播放 未取到') >= 0 && partial.md.indexOf('点赞 7') >= 0);
+  const piped = B.buildCollection({ items: [{ info: Object.assign({}, infoA, { title: 'a|b\nc' }), comments: [] }], failures: [], url: LIST, fetchedAt: '2026-12-11' });
+  ok('表格 | 转义 + 换行压单行', piped.md.indexOf('a\\|b c') >= 0 && piped.md.indexOf('## a|b c') >= 0);
+  const bigItems = Array.from({ length: 51 }, (_, i) => ({ info: { bvid: mkBv(i), title: 'T' + i }, comments: [] }));
+  const bigDoc = B.buildCollection({ items: bigItems, failures: [], url: LIST, fetchedAt: '2026-12-11' });
+  ok('>50 条只加提示不截断', bigDoc.count === 51 && bigDoc.md.indexOf('超过 50 条，建议按批查看') >= 0 && bigDoc.md.split('\n').filter((l) => /^\| \d+ \|/.test(l)).length === 51);
+  const skippedDoc = B.buildCollection({ items: [{ info: infoA, comments: [] }], failures: [], url: LIST, fetchedAt: '2026-12-11', skippedDuplicates: 3 });
+  ok('skipped_duplicates 整数 + 来源行提示', /^skipped_duplicates: 3$/m.test(skippedDoc.md) && skippedDoc.md.indexOf('跳过重复 3 条') >= 0);
+  const trUnconf = B.buildCollection({ items: [{ info: infoA, comments: [], transcript: { requested: true, ok: false, unconfigured: true, segments: [] } }], failures: [], url: LIST, fetchedAt: '2026-12-11' });
+  ok('逐字稿未配置 → 单源提醒', trUnconf.md.indexOf(B.TRANSCRIPT_UNCONFIGURED_NOTE) >= 0 && trUnconf.md.indexOf('逐字稿未取到') < 0);
+  const trOk = B.buildCollection({ items: [{ info: infoA, comments: [], transcript: { requested: true, ok: true, segments: [{ start: 0, text: 'a' }, { start: 65, text: 'b' }] } }], failures: [], url: LIST, fetchedAt: '2026-12-11' });
+  ok('逐字稿成功 → 段数 + [mm:ss] 行', trOk.md.indexOf('- 逐字稿：2 段') >= 0 && trOk.md.indexOf('  - [00:00] a') >= 0 && trOk.md.indexOf('  - [01:05] b') >= 0);
+  const trFail = B.buildCollection({ items: [{ info: infoA, comments: [], transcript: { requested: true, ok: false, reason: B.errorText('transcript-rate') } }], failures: [], url: LIST, fetchedAt: '2026-12-11' });
+  ok('逐字稿失败 → 「逐字稿未取到：原因」', trFail.md.indexOf('逐字稿未取到：后端限流（429）') >= 0);
+  const dash = B.buildCollection({ items: [{ info: Object.assign({}, infoA, { desc: '第一行\n---\n第二行' }), comments: [] }], failures: [], url: LIST, fetchedAt: '2026-12-11' });
+  eq('独立 --- 行被消成 —', dash.md.split('\n').filter((l) => l === '---').length, 2);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [10] 页面枚举 biliListIds（AC1/AC6/AC7）：假 DOM / 去重 / limit / 停止条件 / 只读 / 登录风控
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[10] 注入层 PAGE.biliListIds：假 DOM / 停止条件 / 只读');
+{
+  function listPageEnv(cfg = {}) {
+    const rounds = (cfg.rounds || []).slice();
+    const initial = (cfg.initial || []).slice();
+    const anchors = [];
+    let top = 0;
+    const el = {
+      scrollHeight: cfg.scrollHeight == null ? 100000 : cfg.scrollHeight,
+      clientHeight: cfg.clientHeight == null ? 100 : cfg.clientHeight,
+    };
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get() { return top; },
+      set(v) {
+        if (cfg.readonly) return;
+        top = v;
+        const g = rounds.shift();
+        if (g) for (const h of g) anchors.push(h);
+      },
+    });
+    const s = {
+      console, URL, setTimeout, Promise,
+      getComputedStyle: () => ({ overflowY: 'auto' }),
+      document: {
+        documentElement: el,
+        scrollingElement: el,
+        body: { innerText: cfg.bodyText || '' },
+        querySelectorAll: () => initial.concat(anchors).map((h) => ({ getAttribute: () => h })),
+      },
+      window: {},
+      location: { pathname: '/12345/lists/678', search: '' },
+    };
+    s.globalThis = s;
+    vm.createContext(s);
+    vm.runInContext(pageCode, s);
+    return s.PAGE;
+  }
+  const mkBv = (i) => 'BV1' + String(i).padStart(8, '0') + 'x';
+  const videoHref = (id) => 'https://www.bilibili.com/video/' + id + '?spm_id_from=333.999';
+
+  ok('PAGE.biliListIds 是函数', typeof listPageEnv().biliListIds === 'function');
+  ok('既有注入函数仍在', ['snapshotPage', 'clickElement', 'biliInfo', 'biliComments', 'douyinListIds', 'youtubePlayer']
+    .every((k) => typeof listPageEnv()[k] === 'function'));
+
+  const r1 = await listPageEnv({ rounds: [[videoHref(BV), videoHref(BV2)], [videoHref(BV), videoHref(OTHER)]], scrollHeight: 320 })
+    .biliListIds(20, { limit: 0, delayMs: 0 });
+  eq('去重保序（文档顺序）', r1.ids, [BV, BV2, OTHER]);
+  ok('返回形状', r1.ok === true && typeof r1.scanned === 'number' && typeof r1.atEnd === 'boolean' && typeof r1.reason === 'string');
+
+  const r2 = await listPageEnv({ rounds: [[videoHref(BV), videoHref(BV2), videoHref(OTHER)]] }).biliListIds(20, { limit: 2, delayMs: 0 });
+  eq('limit 提前停 ids', r2.ids, [BV, BV2]);
+  eq('limit 提前停 reason', r2.reason, '达到上限');
+
+  const r3 = await listPageEnv({ rounds: [[videoHref(BV)]], scrollHeight: 300, clientHeight: 100 }).biliListIds(20, { delayMs: 0 });
+  eq('已到底 ids / reason / atEnd', [r3.ids, r3.reason, r3.atEnd], [[BV], '已到底', true]);
+
+  const r4 = await listPageEnv({ readonly: true }).biliListIds(20, { delayMs: 0 });
+  eq('无法滚动', r4.reason, '无法滚动');
+
+  const r5 = await listPageEnv({ scrollHeight: 100000, clientHeight: 100 }).biliListIds(20, { delayMs: 0 });
+  eq('连续 5 轮无新增', r5.reason, '连续 5 轮无新增');
+
+  const noDoc = { console, URL, setTimeout, Promise };
+  noDoc.globalThis = noDoc;
+  vm.createContext(noDoc);
+  vm.runInContext(pageCode, noDoc);
+  const r6 = await noDoc.PAGE.biliListIds(3, { delayMs: 0 });
+  ok('无 document → __err', !!r6 && typeof r6.__err === 'string' && /不在 B 站页面/.test(r6.__err), r6 && r6.__err);
+
+  const r7 = await listPageEnv({ scrollHeight: 1000000 }).biliListIds(99, { delayMs: 0 });
+  ok('maxScroll 夹 1..20', r7.scanned >= 1 && r7.scanned <= 20, 'scanned=' + r7.scanned);
+
+  // 0 / 缺省 = 不限轮次：每轮新增 1 条、滚动容器一直没到底 → 跑到 25 轮（> 20 的夹取上限）
+  const manyRounds = Array.from({ length: 25 }, (_, i) => [videoHref(mkBv(i + 1))]);
+  const r8 = await listPageEnv({ rounds: manyRounds, scrollHeight: 10000000, clientHeight: 100 }).biliListIds(0, { limit: 0, delayMs: 0 });
+  eq('maxScroll 0 = 不限（跑满 25 轮新增）', r8.ids.length, 25);
+
+  const login = await listPageEnv({ bodyText: '登录后查看合集' }).biliListIds(5, { delayMs: 0 });
+  eq('登录墙 → login:true + 中文 reason', [login.login, login.reason], [true, '需要登录']);
+  const risk = await listPageEnv({ bodyText: '访问过于频繁，请稍后再试' }).biliListIds(5, { delayMs: 0 });
+  eq('风控文本 → risk:true + 中文 reason', [risk.risk, risk.reason], [true, '被风控拦截']);
+
+  // AC2：页面统计数字（412 播放 / 429 弹幕 / 14120 点赞）不得被当成风控（T6 新增）
+  // std: STD-057 | RFC 9110 | body.innerText 里的裸数字不是状态码证据
+  const stats = await listPageEnv({ bodyText: '共 412 播放 · 429 弹幕 · 14120 点赞', rounds: [[videoHref(BV), videoHref(BV2)]] })
+    .biliListIds(5, { delayMs: 0 });
+  eq('页面统计数字不误判', [stats.ids.length, !!stats.risk], [2, false]);
+
+  const src = String(listPageEnv().biliListIds);
+  for (const bad of ['.click(', 'dispatchEvent(', 'innerHTML =', 'removeChild(']) ok('只读：源码不含 ' + bad, src.indexOf(bad) < 0);
+  ok('源码不引用宿主对象（BILIBILI / PAGE.）', src.indexOf('BILIBILI') < 0 && src.indexOf('PAGE.') < 0);
+  let built = false;
+  try { new Function('return (' + src + ')'); built = true; } catch (_) {}
+  ok('可被 new Function 单独构造（自包含）', built);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [11b] VIDEO.listMatch：列表身份纯函数反例（AC3 / AC4 后半句）
+ *   独立只读 sandbox 载入 lib/video.js；宿主级不匹配由 dev/test-video.mjs [19] 覆盖
+ *   std: STD-005 | OWASP ASVS 4.0.3 V5 | 身份校验 fail-closed：不一致/混入/无证据一律 false
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[11b] VIDEO.listMatch：列表身份纯函数反例（AC3）');
+{
+  const videoCode2 = await readFile('lib/video.js', 'utf8');
+  const vs = { console, URL, Date, JSON };
+  vs.globalThis = vs;
+  vm.createContext(vs);
+  vm.runInContext(videoCode2, vs);
+  const V = vs.VIDEO;
+
+  eq('listId 一致 → ok', V.listMatch('PLabcdefghij', 'PLabcdefghij', ['PLabcdefghij']).ok, true);
+  eq('listId 不一致 → 不匹配', [V.listMatch('PLabcdefghij', 'PLzzzzzzzzzz', ['PLzzzzzzzzzz']).ok,
+    V.listMatch('PLabcdefghij', 'PLzzzzzzzzzz', ['PLzzzzzzzzzz']).reason], [false, 'page-list-differs']);
+  eq('只有 DOM 证据且含本列表 → ok', V.listMatch('PLabcdefghij', '', ['PLabcdefghij']).ok, true);
+  eq('DOM 混入别的列表 → 不匹配', V.listMatch('PLabcdefghij', '', ['PLabcdefghij', 'PLzzzzzzzzzz']).reason, 'dom-list-mixed');
+  eq('两侧无证据 → fail-closed', V.listMatch('PLabcdefghij', '', []).reason, 'no-identity');
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [11] 宿主集成 bili_collection（AC1/AC3/AC4/AC5/AC6）：schema / 单文件 / 续跑 / reset / 风控 / 限速
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[11] 宿主层：bili_collection 流水线（宿主桩 + 虚拟时钟）');
+{
+  const LIST = 'https://space.bilibili.com/12345/lists/678?type=season';
+  const mkBv = (i) => 'BV1' + String(i).padStart(8, '0') + 'x';
+  const keyOf = (u) => B.collectionKey(u);
+
+  function listHost(cfg = {}) {
+    const store = Object.assign({}, cfg.store || {});
+    const state = { saved: [], removedKeys: [], removed: [], created: [], inject: [], sleeps: [] };
+    const listUrl = cfg.listUrl || LIST;
+    const existing = cfg.existingTabs || [{ id: 1, status: 'complete', url: listUrl }];
+    const defaultPage = (id) => ({
+      ok: true,
+      pageIdentity: { bvid: id, source: 'pathname' },
+      raw: {
+        videoData: {
+          bvid: id, aid: '1', cid: '1', title: '作品 ' + id, desc: '简介', pic: '',
+          owner: { mid: '42', name: 'UP' }, stat: { view: 100 }, duration: 60, pubdate: 0,
+          pages: [{ cid: '1', page: 1, part: '' }],
+        },
+        playinfo: null,
+        videoSrc: '',
+      },
+    });
+    const tabs = {
+      query: async () => existing,
+      get: async (id) => {
+        const hit = existing.find((t) => t.id === id);
+        if (hit) return hit;
+        const made = state.created.find((c) => c.id === id);
+        return made ? { id, status: 'complete', url: made.url } : { id, status: 'complete', url: listUrl };
+      },
+      create: async (o) => {
+        const id = 100 + state.created.length;
+        state.created.push({ id, url: (o && o.url) || '' });
+        return { id };
+      },
+      update: async () => ({}),
+      remove: async (id) => { state.removed.push(id); },
+    };
+    const chromeStub = {
+      tabs,
+      windows: { getLastFocused: async () => ({ id: 1 }), get: async () => ({ id: 1 }) },
+      scripting: {
+        executeScript: async (req) => {
+          const name = req.func && req.func.name;
+          state.inject.push({ name, arg: req.args && req.args[0], world: req.world });
+          if (name === 'biliListIds') {
+            return [{ result: { ok: true, ids: (cfg.ids || []).slice(), scanned: 1, atEnd: false, noNewRounds: 0, reason: '轮次上限' } }];
+          }
+          if (name === 'biliInfo') {
+            const id = String(req.args[0]);
+            const page = cfg.infoFor ? cfg.infoFor(id) : null;
+            if (page && page.__err) return [{ result: page }];
+            return [{ result: page || defaultPage(id) }];
+          }
+          if (name === 'biliComments') return [{ result: { ok: true, comments: [], hasArea: false, login: false } }];
+          return [{ result: { ok: true } }];
+        },
+      },
+    };
+    if (cfg.storage !== false) {
+      chromeStub.storage = {
+        local: {
+          get: async (k) => ({ [k]: store[k] }),
+          set: async (obj) => { Object.assign(store, obj); },
+          remove: async (k) => { delete store[k]; state.removedKeys.push(k); },
+        },
+      };
+    }
+    const s = { console, URL, setTimeout, clearTimeout, AbortController, fetch: async () => ({ url: '' }), chrome: chromeStub };
+    let vnow = 1700000000000;
+    const FakeDate = class extends Date { static now() { return vnow; } };
+    s.Date = FakeDate;
+    s.globalThis = s;
+    vm.createContext(s);
+    for (const f of [code, pageCode, hostCode]) vm.runInContext(f, s);
+    const host = s.CHROME_HOST.makeHost({
+      getDouyinBackend: () => ({ base: '', token: '' }),
+      sleep: (ms) => { state.sleeps.push(ms); vnow += Number(ms) || 0; return Promise.resolve(); },
+      now: () => vnow,
+      saveNote: (md, name) => state.saved.push({ md, name }),
+      onLog: () => {},
+    });
+    const tool = host.tools.find((t) => t.name === 'bili_collection');
+    return { host, tool, state, store, listUrl };
+  }
+  async function runTool(env, input) {
+    if (!env.tool) throw new Error('工具未注册：bili_collection');
+    try { return { ok: true, out: await env.tool.run(input || {}, {}) }; }
+    catch (err) { return { ok: false, msg: String((err && err.message) || err) }; }
+  }
+
+  // schema / 注册
+  {
+    const env = listHost({ ids: [] });
+    ok('bili_collection 已注册', !!env.tool);
+    const p = env.tool.input_schema.properties || {};
+    eq('schema 4 属性类型', [p.url && p.url.type, p.limit && p.limit.type, p.intervalMs && p.intervalMs.type, p.reset && p.reset.type],
+      ['string', 'integer', 'integer', 'boolean']);
+    ok('required 空数组', Array.isArray(env.tool.input_schema.required) && env.tool.input_schema.required.length === 0);
+    const desc = env.tool.description || '';
+    for (const w of ['默认不限量', '只读', '不点赞', '不收藏']) ok('描述含「' + w + '」', desc.indexOf(w) >= 0);
+    ok('limit 描述：0 或省略 = 不限 / 上限 500', /0 或省略 = 不限/.test(p.limit.description) && /上限 500/.test(p.limit.description));
+    ok('intervalMs 描述：默认 2500 / 下限 1500', /默认 2500/.test(p.intervalMs.description) && /下限 1500/.test(p.intervalMs.description));
+    ok('reset 描述写明不动 bili:seen', /bili:seen/.test(p.reset.description));
+  }
+  // 非列表页被拒
+  for (const u of ['https://www.bilibili.com/video/' + BV, 'https://www.bilibili.com/bangumi/play/ep1']) {
+    const env = listHost({ ids: [] });
+    const r = await runTool(env, { url: u });
+    ok('非列表页被拒：' + u.slice(0, 38), r.ok === false && /合集|系列页/.test(r.msg), r.ok ? '' : r.msg.slice(0, 40));
+  }
+  // 成功 3 条
+  {
+    const env = listHost({ ids: [BV, BV2, OTHER] });
+    const r = await runTool(env, {});
+    ok('成功', r.ok === true, r.ok ? '' : r.msg);
+    eq('saveNote 恰好一次', env.state.saved.length, 1);
+    ok('文件名格式', /^B站合集 - 3条 - \d{4}-\d{2}-\d{2}\.md$/.test(env.state.saved[0].name), env.state.saved[0].name);
+    const md = env.state.saved[0].md;
+    eq('目录 + 3 个作品小节', (md.match(/^## /gm) || []).length, 4);
+    ok('每条都开规范视频页', [BV, BV2, OTHER].every((id) => env.state.created.some((c) => String(c.url).replace(/\/$/, '') === 'https://www.bilibili.com/video/' + id)));
+    ok('biliInfo 注入走 MAIN', env.state.inject.filter((x) => x.name === 'biliInfo').every((x) => x.world === 'MAIN'));
+    ok('摘要行固定', /成功 3 · 未完成 0 · 跳过 0 · 重复 0 · 未尝试 0/.test(r.out), r.out.split('\n')[1]);
+  }
+  // 单条失败 → 仍保存
+  {
+    const env = listHost({ ids: [BV, BV2], infoFor: (id) => (id === BV2 ? { __err: '页面结构变更：没找到 __INITIAL_STATE__' } : null) });
+    const r = await runTool(env, {});
+    ok('单条失败仍落盘', r.ok === true && env.state.saved.length === 1);
+    ok('未完成小节含 id + 原因', env.state.saved[0].md.indexOf('## 未完成') >= 0 && env.state.saved[0].md.indexOf(BV2 + '：') >= 0);
+    ok('摘要写未完成 1', /成功 1 · 未完成 1/.test(r.out));
+  }
+  // 风控 → 第 2 条即停
+  {
+    const ids = [BV, BV2, OTHER, mkBv(9)];
+    const env = listHost({ ids, infoFor: (id) => (id === BV2 ? { __err: '被风控拦截：验证码' } : null) });
+    const r = await runTool(env, {});
+    eq('风控只尝试 2 条', env.state.inject.filter((x) => x.name === 'biliInfo').length, 2);
+    ok('md 含「后续 2 条未尝试」', env.state.saved[0].md.indexOf('后续 2 条未尝试') >= 0);
+    ok('摘要含停止原因', /停止原因：/.test(r.out) && /被风控拦截/.test(r.out));
+  }
+  // 续跑：进度已有 2 条 → 只抓第 3 条；再跑 → 全部已完成
+  {
+    const ids = [BV, BV2, OTHER];
+    const key = keyOf(LIST);
+    const env = listHost({ ids, store: { [key]: { v: 1, url: LIST, done: [BV, BV2], updatedAt: '2026-01-01T00:00:00.000Z' } } });
+    const r1 = await runTool(env, {});
+    eq('只抓未完成的第 3 条', env.state.inject.filter((x) => x.name === 'biliInfo').map((x) => x.arg), [OTHER]);
+    eq('仍只落一个文件', env.state.saved.length, 1);
+    const r2 = await runTool(env, {});
+    ok('第二次 → 全部已完成', /全部已完成/.test(r2.out), r2.out.slice(0, 40));
+    eq('全部已完成不再下载', env.state.saved.length, 1);
+  }
+  // reset 只删进度，不动 bili:seen
+  {
+    const key = keyOf(LIST);
+    const env = listHost({
+      ids: [BV, BV2],
+      store: {
+        [key]: { v: 1, url: LIST, done: [BV, BV2], updatedAt: '2026-01-01T00:00:00.000Z' },
+        'bili:seen': { [OTHER]: { title: 'x', fetchedAt: '2026-01-01T00:00:00.000Z', listKey: 'k' } },
+      },
+    });
+    const r = await runTool(env, { reset: true });
+    ok('reset 删除当前 progress key', env.state.removedKeys.indexOf(key) >= 0, env.state.removedKeys.join(','));
+    ok('reset 不删 bili:seen', env.state.removedKeys.indexOf('bili:seen') < 0);
+    eq('reset 后重抓全部', env.state.inject.filter((x) => x.name === 'biliInfo').length, 2);
+    ok('reset 仍只落一个文件', r.ok === true && env.state.saved.length === 1);
+  }
+  // bili:seen 命中 → 跳过重复
+  {
+    const env = listHost({
+      ids: [BV, BV2, OTHER],
+      store: { 'bili:seen': { [BV]: { title: 't', fetchedAt: '2026-01-01T00:00:00.000Z', listKey: 'k' } } },
+    });
+    const r = await runTool(env, {});
+    eq('去重后只抓 2 条', env.state.inject.filter((x) => x.name === 'biliInfo').length, 2);
+    ok('摘要写「跳过重复 1 条」', /跳过重复 1 条/.test(r.out) && /去重：跳过重复 1 条（bili:seen/.test(r.out));
+    ok('md 来源行含跳过重复', env.state.saved[0].md.indexOf('跳过重复 1 条') >= 0);
+  }
+  // 无 storage → 降级
+  {
+    const env = listHost({ ids: [BV], storage: false });
+    const r = await runTool(env, {});
+    ok('无 storage 仍落盘', r.ok === true && env.state.saved.length === 1);
+    ok('无 storage 写「未保存进度」', r.out.indexOf('未保存进度') >= 0);
+  }
+  // 空枚举 → 引导文案，不下载
+  {
+    const env = listHost({ ids: [] });
+    const r = await runTool(env, {});
+    ok('空枚举给引导文案', r.ok === true && /没有枚举到/.test(r.out), r.ok ? r.out.slice(0, 40) : r.msg);
+    eq('空枚举不下载', env.state.saved.length, 0);
+  }
+  // limit 语义（0=不限 / 5 / 1000→500）与限速
+  {
+    const ids = Array.from({ length: 8 }, (_, i) => mkBv(i + 1));
+    const e0 = listHost({ ids });
+    await runTool(e0, {});
+    eq('limit 0 = 不限（8 条全抓）', e0.state.inject.filter((x) => x.name === 'biliInfo').length, 8);
+    const e5 = listHost({ ids });
+    await runTool(e5, { limit: 5 });
+    eq('limit 5 → 只抓 5 条', e5.state.inject.filter((x) => x.name === 'biliInfo').length, 5);
+    const e1k = listHost({ ids });
+    const r1k = await runTool(e1k, { limit: 1000 });
+    eq('limit 1000 夹 500（本列表只有 8 条）', e1k.state.inject.filter((x) => x.name === 'biliInfo').length, 8);
+    ok('limit 外剩 0 时摘要不写「limit 外」', r1k.out.indexOf('limit 外') < 0);
+    const eDef = listHost({ ids: [BV, BV2] });
+    await runTool(eDef, {});
+    ok('intervalMs 缺省 → 补足 2500ms', eDef.state.sleeps.length >= 1 && eDef.state.sleeps.every((ms) => ms >= 2500), JSON.stringify(eDef.state.sleeps));
+    const e0ms = listHost({ ids: [BV, BV2] });
+    await runTool(e0ms, { intervalMs: 0 });
+    ok('intervalMs=0 → 仍 ≥1500ms', e0ms.state.sleeps.length >= 1 && e0ms.state.sleeps.every((ms) => ms >= 1500), JSON.stringify(e0ms.state.sleeps));
+  }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [12] 文档（AC9）：skill 合集小节 + HANDOFF / README 记录
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[12] 文档：skill「合集」小节 / HANDOFF / README');
+{
+  const skill = await readFile('skills/bilibili-to-markdown.md', 'utf8');
+  ok('skill 含「## 合集」', skill.indexOf('## 合集') >= 0);
+  for (const w of ['默认不限量', '2500', '1500', '跳过重复', 'reset', '熔断', 'bili_collection']) {
+    ok('skill 含「' + w + '」', skill.indexOf(w) >= 0);
+  }
+  ok('skill 写明不支持空间整页 / 番剧 / 课程', /空间整页/.test(skill) && /番剧/.test(skill) && /课程/.test(skill));
+  ok('skill 写明只读', /只读/.test(skill));
+  const handoff = await readFile('docs/HANDOFF.md', 'utf8');
+  for (const w of ['bili_collection', 'youtube_collection', '30']) ok('HANDOFF 含「' + w + '」', handoff.indexOf(w) >= 0);
+  const readme = await readFile('README.md', 'utf8');
+  ok('README 含两个合集工具', readme.indexOf('bili_collection') >= 0 && readme.indexOf('youtube_collection') >= 0);
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
