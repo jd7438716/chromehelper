@@ -336,7 +336,7 @@ console.log('[6] douyin_note{transcript:true} + 后端 500：文案笔记照常�
     token: TOKEN,
     fetchImpl: (u) => (u.endsWith('/v1/transcribe') ? resp(500, { detail: 'boom' }) : resp(200, {})),
   });
-  const r = await runTool(env, 'douyin_note', { url: ID, transcript: true });
+  const r = await runTool(env, 'douyin_note', { url: ID, transcript: true, ocr: false });
   ok('不抛错（失败只记录原因）', r.ok === true, r.ok ? '' : r.msg);
   eq('saveNote 调用 1 次', env.state.notes.length, 1);
   const md = (env.state.notes[0] && env.state.notes[0].text) || '';
@@ -364,7 +364,7 @@ console.log('[6] douyin_note{transcript:true} + 后端 500：文案笔记照常�
       });
     },
   });
-  const okR = await runTool(envOk, 'douyin_note', { url: ID, transcript: true });
+  const okR = await runTool(envOk, 'douyin_note', { url: ID, transcript: true, ocr: false });
   ok('成功分支不抛错', okR.ok === true, okR.ok ? '' : okR.msg);
   eq('成功分支 saveNote 1 次', envOk.state.notes.length, 1);
   const mdOk = (envOk.state.notes[0] && envOk.state.notes[0].text) || '';
@@ -374,10 +374,10 @@ console.log('[6] douyin_note{transcript:true} + 后端 500：文案笔记照常�
   ok('成功分支 md 不含 token', mdOk.indexOf(TOKEN) < 0);
 }
 
-/* ── [7] transcript:false 强制关：输出与既有笔记一致（不传=auto 见 [9]） ──────── */
-console.log('[7] transcript:false 强制关：输出与既有笔记一致（不传=auto 见 [9]）');
+/* ── [7] transcript:false 强制关：输出与既有笔记一致（ocr 已显式关；不传=auto 见 [9]） ── */
+console.log('[7] transcript:false 强制关：输出与既有笔记一致（ocr 已显式关；不传=auto 见 [9]）');
 {
-  for (const input of [{ url: ID, transcript: false }]) {
+  for (const input of [{ url: ID, transcript: false, ocr: false }]) {
     const env = loadHost({ fetchImpl: () => resp(200, {}) });
     const r = await runTool(env, 'douyin_note', input);
     ok('不传/关掉时成功落盘（' + JSON.stringify(input.transcript) + '）', r.ok === true && env.state.notes.length === 1);
@@ -460,7 +460,9 @@ console.log('[9] auto：未配置零请求 + 提醒；已配置自动转写；tr
   ok('9.2 fetch ≥ 2（1 POST + ≥1 GET）', env2.state.fetchCalls.length >= 2, 'calls=' + env2.state.fetchCalls.length);
   eq('9.2 首个请求是 POST /v1/transcribe', env2.state.fetchCalls[0] && env2.state.fetchCalls[0].u, BASE + '/v1/transcribe');
   const playCalls = env2.state.injectCalls.filter((c) => c.name === 'douyinPlayAddr');
-  ok('9.2 取播放直链且走 MAIN 世界', playCalls.length === 1 && playCalls[0].world === 'MAIN',
+  // auto 逐字稿 + auto OCR 各取一次播放直链：默认两处增强都开，恰好 2 次（未配置才零外发）
+  // AC5.2 要求不得放宽：原 ===1 精确更新为 ===2，而不是 >=2（>= 会放过 3 次以上的重复取链）
+  ok('9.2 取播放直链恰好 2 次且走 MAIN 世界', playCalls.length === 2 && playCalls.every((c) => c.world === 'MAIN'),
     JSON.stringify(playCalls.map((c) => c.world)));
   const md2 = (env2.state.notes[0] && env2.state.notes[0].text) || '';
   ok('9.2 md 含 ## 逐字稿 + [00:00] 第一句', md2.indexOf('## 逐字稿') >= 0 && md2.indexOf('[00:00] 第一句') >= 0);
@@ -469,9 +471,9 @@ console.log('[9] auto：未配置零请求 + 提醒；已配置自动转写；tr
   ok('9.2 md 不含 token', md2.indexOf(TOKEN) < 0);
   ok('9.2 返回值不含 token', typeof r2.out === 'string' && r2.out.indexOf(TOKEN) < 0);
 
-  // 9.3 transcript:false + 已配 token → 强制关（零请求、无键）
+  // 9.3 transcript:false + ocr:false + 已配 token → 强制关（零请求、无键）
   const env3 = loadHost({ token: TOKEN, fetchImpl: () => resp(200, {}) });
-  const r3 = await runTool(env3, 'douyin_note', { url: ID, transcript: false });
+  const r3 = await runTool(env3, 'douyin_note', { url: ID, transcript: false, ocr: false });
   ok('9.3 强制关：不抛错', r3.ok === true, r3.ok ? '' : r3.msg);
   eq('9.3 零 fetch', env3.state.fetchCalls.length, 0);
   ok('9.3 无 douyinPlayAddr 注入', env3.state.injectCalls.every((c) => c.name !== 'douyinPlayAddr'));
@@ -691,7 +693,7 @@ console.log('[13] douyin_note.embedImages：内嵌成功 / 超限跳过 / 非图
 
   // 13.1 成功：封面 + 2 张图全部内嵌
   const envA = loadHost({ inject: injectWith([IMG1, IMG2], COVER), fetchImpl: () => imgResp('image/jpeg', small) });
-  const rA = await runTool(envA, 'douyin_note', { url: ID, transcript: false, embedImages: true });
+  const rA = await runTool(envA, 'douyin_note', { url: ID, transcript: false, ocr: false, embedImages: true });
   ok('13.1 不抛错', rA.ok === true, rA.ok ? '' : rA.msg);
   const mdA = (envA.state.notes[0] && envA.state.notes[0].text) || '';
   // 有图集时 `## 图片` 只渲染图集（封面不占行），所以正文里是 2 条 data URI；封面也内嵌了（摘要 3 张）
@@ -709,7 +711,7 @@ console.log('[13] douyin_note.embedImages：内嵌成功 / 超限跳过 / 非图
     inject: injectWith([IMG1, IMG2], COVER),
     fetchImpl: (u) => imgResp('image/jpeg', u === IMG1 ? big : small),
   });
-  const rB = await runTool(envB, 'douyin_note', { url: ID, transcript: false, embedImages: true });
+  const rB = await runTool(envB, 'douyin_note', { url: ID, transcript: false, ocr: false, embedImages: true });
   ok('13.2 不抛错（超限不阻断）', rB.ok === true, rB.ok ? '' : rB.msg);
   const mdB = (envB.state.notes[0] && envB.state.notes[0].text) || '';
   ok('13.2 超限注记逐字符', mdB.includes(`（图片过大未内嵌：${IMG1}）`), '注记');
@@ -723,7 +725,7 @@ console.log('[13] douyin_note.embedImages：内嵌成功 / 超限跳过 / 非图
     inject: injectWith([IMG1], COVER),
     fetchImpl: (u) => imgResp(u === IMG1 ? 'text/html; charset=utf-8' : 'image/png', small),
   });
-  const rC = await runTool(envC, 'douyin_note', { url: ID, transcript: false, embedImages: true });
+  const rC = await runTool(envC, 'douyin_note', { url: ID, transcript: false, ocr: false, embedImages: true });
   const mdC = (envC.state.notes[0] && envC.state.notes[0].text) || '';
   ok('13.3 非图片：正文无 data URI（封面不占行）', (mdC.match(/data:image\//g) || []).length === 0,
     'data=' + (mdC.match(/data:image\//g) || []).length);
@@ -741,7 +743,7 @@ console.log('[13] douyin_note.embedImages：内嵌成功 / 超限跳过 / 非图
       ? { ok: false, status: 500, headers: { get: () => null }, arrayBuffer: async () => small }
       : imgResp('image/png', small)),
   });
-  const rD = await runTool(envD, 'douyin_note', { url: ID, transcript: false, embedImages: true });
+  const rD = await runTool(envD, 'douyin_note', { url: ID, transcript: false, ocr: false, embedImages: true });
   ok('13.4 不抛错（失败不阻断）', rD.ok === true, rD.ok ? '' : rD.msg);
   const mdD = (envD.state.notes[0] && envD.state.notes[0].text) || '';
   ok('13.4 失败：URL 保留 + 下一行注记', mdD.includes(`![图片 1](${IMG1})\n（内嵌失败：HTTP 500）`), '注记行');
@@ -754,19 +756,19 @@ console.log('[13] douyin_note.embedImages：内嵌成功 / 超限跳过 / 非图
       return imgResp('image/png', small);
     },
   });
-  const rE = await runTool(envE, 'douyin_note', { url: ID, transcript: false, embedImages: true });
+  const rE = await runTool(envE, 'douyin_note', { url: ID, transcript: false, ocr: false, embedImages: true });
   const mdE2 = (envE.state.notes[0] && envE.state.notes[0].text) || '';
   ok('13.5 异常：URL + 「内嵌失败：」', rE.ok === true && mdE2.includes(`![图片 1](${IMG1})\n（内嵌失败：boom-network）`));
 
-  // 13.6 默认关：零图片请求、输出与旧版一致
+  // 13.6 embedImages 默认关（ocr 已显式关）：零图片请求、输出与旧版一致
   const envF = loadHost({ inject: injectWith([IMG1], COVER), fetchImpl: () => imgResp('image/jpeg', small) });
-  const rF = await runTool(envF, 'douyin_note', { url: ID, transcript: false });
+  const rF = await runTool(envF, 'douyin_note', { url: ID, transcript: false, ocr: false });
   eq('13.6 默认关：零 fetch', envF.state.fetchCalls.length, 0);
   const mdF = (envF.state.notes[0] && envF.state.notes[0].text) || '';
   ok('13.6 默认关：仍写 URL 行、无 data:', mdF.includes(`![图片 1](${IMG1})`) && !mdF.includes('data:'));
   ok('13.6 默认关：摘要不出现内嵌行', typeof rF.out === 'string' && rF.out.indexOf('图片内嵌') < 0);
   const envG = loadHost({ inject: injectWith([IMG1], COVER), fetchImpl: () => imgResp('image/jpeg', small) });
-  await runTool(envG, 'douyin_note', { url: ID, transcript: false, embedImages: false });
+  await runTool(envG, 'douyin_note', { url: ID, transcript: false, ocr: false, embedImages: false });
   eq('13.6 embedImages:false 同样零 fetch', envG.state.fetchCalls.length, 0);
   const mdG = (envG.state.notes[0] && envG.state.notes[0].text) || '';
   ok('13.6 默认关与 false 输出逐字节一致', mdF === mdG);

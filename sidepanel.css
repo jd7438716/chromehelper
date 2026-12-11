@@ -261,7 +261,7 @@ body {
   opacity: 0; transition: opacity 0.12s ease;
 }
 .composer:focus-within .hint { opacity: 1; }
-.composer-row { display: flex; align-items: flex-end; gap: 6px; }
+.composer-row { display: flex; align-items: flex-end; gap: 6px; position: relative; }
 #input {
   flex: 1 1 auto; min-width: 0; resize: none; max-height: 108px;
   border: 1px solid var(--line); border-radius: 11px;
@@ -270,6 +270,31 @@ body {
   outline: none;
 }
 #input:focus { border-color: var(--accent); background: var(--bg); }
+
+/* ── 命令面板（/ 与 @）：浮在输入框上方，不遮挡输入框 ──
+   std: STD-113 | WAI-ARIA 1.2 listbox/option | 选中项有可见高亮（.cmd-item.active）不只靠颜色差异传达语义
+   std: STD-114 | WCAG 2.2 AA（1.4.3 对比度 / 2.5.8 目标尺寸）| 颜色只用既有令牌，选项整行可点且 padding ≥6px
+   std: STD-118 | Chrome MV3 扩展页 | 绝对定位在 .composer-row 内，不用 position:fixed
+   位置：left/right:0 + bottom:calc(100% + 6px) —— 面板在输入框上方展开，超出 240px 时面板内部滚动 */
+.cmd-panel {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20;
+  max-height: 240px; overflow-y: auto;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .12);
+}
+.cmd-item {
+  display: flex; align-items: baseline; gap: 6px; padding: 6px 9px;
+  cursor: pointer; border-bottom: 1px solid var(--line);
+}
+.cmd-item:last-child { border-bottom: none; }
+.cmd-item.active { background: var(--bg-sunken); }
+.cmd-item-kind {
+  flex: 0 0 auto; font-size: 10px; padding: 0 5px; border-radius: 5px;
+  border: 1px solid var(--line); color: var(--fg-faint);
+}
+.cmd-item-title { flex: 0 1 auto; font-size: 12.5px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-item-sub { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-empty { padding: 10px; text-align: center; font-size: 12px; color: var(--fg-faint); background: var(--bg); }
 .composer-row button.primary, .composer-row button.danger {
   flex: 0 0 auto; padding: 7px 14px; border-radius: 9px;
 }

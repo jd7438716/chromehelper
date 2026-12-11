@@ -2,10 +2,10 @@
 // 用法: node dev/test-douyin-ocr.mjs
 //
 // 覆盖 brief AC1–AC6 / AC9 的九组：
-//   [1] 契约（工具注册 / schema 形状）   [2] 未配置零请求   [3] 401/429/500/404 文案与请求形状
+//   [1] 契约（工具注册 / schema 形状：ocr 三态 + 合集 ocr 默认关）   [2] 未配置零请求   [3] 401/429/500/404 文案与请求形状
 //   [4] 202 → running → done（段 + 截图 + 绝对地址）   [5] 超时（固定 180s、有界轮询）
-//   [6] 纯函数（截图路径白名单 / 绝对地址 / 丢弃计数）  [7] 笔记渲染（两节 + 20 张上限 + 失败分支）
-//   [8] douyin_note({ocr:true}) 集成（成功 / 500 仍落盘 / 不传零请求）   [9] 合规（输出/源码不含 token）
+//   [6] 纯函数（截图路径白名单 / 绝对地址 / 丢弃计数）  [7] 笔记渲染（两节 + 20 张上限 + 失败分支 + 未配置分支）
+//   [8] douyin_note 集成（auto 开/ auto 关 / 显式 false / 显式 true 未配置 / 图文不适用）   [9] 合规（输出/源码不含 token）
 // 不联网、不真等 2s：fetch / chrome.scripting / sleep / now 全部由沙箱注入。
 // std: STD-014 | 项目测试口径（vm 载入 classic script + eq/ok + exit code）| 与 test-douyin-transcript 同写法
 // std: STD-101 | 项目测试口径（测试即契约，只追加断言）| 只新建文件、不改既有断言；断言可判真假（无 || true）
@@ -147,6 +147,20 @@ console.log('[1] 契约（工具注册 / schema 形状）');
   ok('douyin_info 不出现 douyin_ocr 键', !('douyin_ocr' in ip));
   ok('douyin_note 不出现 douyin_ocr 键（只加参数，不嵌套工具）', !('douyin_ocr' in np));
   eq('douyin_note required 仍为空', (env.tool('douyin_note').input_schema || {}).required, []);
+  // AC1 / AC2：ocr 三态语义与成本写进 description；合集只追加 ocr / ocrMaxFrames（默认关）
+  const noteOcr = (np.ocr && np.ocr.description) || '';
+  ok('douyin_note.ocr description 写三态（未传/自动/false/true）',
+    noteOcr.indexOf('未传') >= 0 && noteOcr.indexOf('自动') >= 0
+    && noteOcr.indexOf('false') >= 0 && noteOcr.indexOf('true') >= 0);
+  ok('douyin_note.ocr description 写 OCR 成本 10–20 秒', noteOcr.indexOf('10–20 秒') >= 0);
+  const cp = (env.tool('douyin_collection').input_schema || {}).properties || {};
+  eq('douyin_collection 追加 ocr=boolean', cp.ocr && cp.ocr.type, 'boolean');
+  eq('douyin_collection 追加 ocrMaxFrames=integer', cp.ocrMaxFrames && cp.ocrMaxFrames.type, 'integer');
+  const colOcr = (cp.ocr && cp.ocr.description) || '';
+  ok('合集 ocr description 写默认关 + 批量',
+    (colOcr.indexOf('默认 false') >= 0 || colOcr.indexOf('默认关') >= 0) && colOcr.indexOf('批量') >= 0);
+  ok('合集 required 仍为空', Array.isArray((env.tool('douyin_collection').input_schema || {}).required)
+    && (env.tool('douyin_collection').input_schema || {}).required.length === 0);
 }
 
 /* ── [2] 未配置：零请求、零注入 ─────────────────────────────────────────────── */
@@ -357,10 +371,21 @@ console.log('[7] 笔记渲染：两节 + frontmatter + 20 张上限 + 失败分�
   });
   ok('不传 ocr：无 ocr: 键', mdPlain.indexOf('ocr:') < 0);
   ok('不传 ocr：无 ## 画面文字 / ## 截图', mdPlain.indexOf('## 画面文字') < 0 && mdPlain.indexOf('## 截图') < 0);
+
+  // 未配置分支（auto + 没 token）：只写提醒，不写「未取到」
+  // std: STD-004 | RFC 2119/8174 | 未配置 ≠ 失败 ≠ 没有内容
+  const plainInfo = { awemeId: ID, title: 't', author: 'a', type: 'video', statsKnown: false };
+  const plainUrl = 'https://www.douyin.com/video/' + ID;
+  const mdU = D.buildNote(plainInfo, [], { url: plainUrl, ocr: { requested:true, ok:false, unconfigured:true, base:'', language:'', segments:[], screenshots:[] } });
+  ok('未配置：正文逐字符', mdU.indexOf(D.OCR_UNCONFIGURED_NOTE) >= 0);
+  ok('未配置：不写成失败', mdU.indexOf('画面文字未取到') < 0);
+  ok('未配置：ocr: false', /^ocr: false$/m.test(mdU));
+  ok('未配置：screenshot_count: 0', /^screenshot_count: 0$/m.test(mdU));
+  ok('未配置：截图节仍存在', mdU.indexOf('## 截图') >= 0 && mdU.indexOf('（没有截图）') >= 0);
 }
 
 /* ── [8] douyin_note({ocr:true}) 集成 ─────────────────────────────────────── */
-console.log('[8] douyin_note({ocr:true})：成功两节 / 500 仍落盘 / 不传零请求');
+console.log('[8] douyin_note 集成：auto 开 / auto 未配置 / ocr:false / ocr:true 未配置 / 图文不适用');
 {
   // 8.1 成功：auto 逐字稿 + 画面 OCR 共存
   const env = loadHost({
@@ -406,20 +431,143 @@ console.log('[8] douyin_note({ocr:true})：成功两节 / 500 仍落盘 / 不传
   ok('8.2 摘要行写明未取到', typeof r500.out === 'string' && r500.out.indexOf('画面文字未取到：') >= 0);
   ok('8.2 md 不含 token', md500.indexOf(TOKEN) < 0);
 
-  // 8.3 不传 ocr：零额外请求、输出与旧版一致（无 ocr 键 / 无两节）
-  const envOff = loadHost({ fetchImpl: () => resp(200, {}) });
-  const rOff = await runTool(envOff, 'douyin_note', { url: ID, transcript: false });
-  ok('8.3 不抛错', rOff.ok === true, rOff.ok ? '' : rOff.msg);
-  eq('8.3 零 fetch', envOff.state.fetchCalls.length, 0);
-  const mdOff = (envOff.state.notes[0] && envOff.state.notes[0].text) || '';
-  ok('8.3 md 不含 ocr: 键', mdOff.indexOf('ocr:') < 0);
-  ok('8.3 md 不含 ## 画面文字 / ## 截图', mdOff.indexOf('## 画面文字') < 0 && mdOff.indexOf('## 截图') < 0);
-  ok('8.3 摘要不出现画面文字行', typeof rOff.out === 'string' && rOff.out.indexOf('画面文字') < 0);
-  const envFalse = loadHost({ fetchImpl: () => resp(200, {}) });
-  await runTool(envFalse, 'douyin_note', { url: ID, transcript: false, ocr: false });
-  eq('8.3 ocr:false 同样零 fetch', envFalse.state.fetchCalls.length, 0);
-  const mdFalse = (envFalse.state.notes[0] && envFalse.state.notes[0].text) || '';
-  ok('8.3 ocr:false 与不传输出逐字节一致', mdFalse === mdOff);
+  // 8.3a auto + 已配置：默认就带画面文字（AC1.1）
+  {
+    const envA = loadHost({
+      fetchImpl: (u) => {
+        if (u.endsWith('/v1/transcribe')) return resp(202, { jobId: 'ta' });
+        if (u.endsWith('/v1/ocr')) return resp(202, { jobId: 'oa' });
+        if (u.indexOf('/v1/jobs/oa') >= 0) {
+          return resp(200, {
+            status: 'done', language: 'zh',
+            ocr_segments: [{ start: 0, end: 2, text: '画面一' }],
+            screenshots: [{ t: 1, url: '/assets/oa/00001.jpg' }],
+          });
+        }
+        return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 2, text: '语音一' }] });
+      },
+    });
+    const rA = await runTool(envA, 'douyin_note', { url: ID });
+    ok('8.3a 不抛错', rA.ok === true, rA.ok ? '' : rA.msg);
+    ok('8.3a 至少 1 次 POST /v1/ocr', envA.state.fetchCalls.some((c) => c.u === BASE + '/v1/ocr'),
+      'posts=' + envA.state.fetchCalls.filter((c) => c.u === BASE + '/v1/ocr').length);
+    const mdA = (envA.state.notes[0] && envA.state.notes[0].text) || '';
+    ok('8.3a md ocr: true', /^ocr: true$/m.test(mdA));
+    ok('8.3a md 含 ## 画面文字 / ## 截图', mdA.indexOf('## 画面文字') >= 0 && mdA.indexOf('## 截图') >= 0);
+    ok('8.3a 摘要含 画面文字： 与 截图',
+      typeof rA.out === 'string' && rA.out.indexOf('画面文字：') >= 0 && rA.out.indexOf('截图') >= 0);
+  }
+
+  // 8.3b auto + 未配置：零 fetch、零播放入口注入，笔记仍落盘并写提醒（AC1.2）
+  {
+    const envB = loadHost({ token: '', fetchImpl: () => resp(200, {}) });
+    const rB = await runTool(envB, 'douyin_note', { url: ID });
+    ok('8.3b 不抛错', rB.ok === true, rB.ok ? '' : rB.msg);
+    eq('8.3b 零 fetch', envB.state.fetchCalls.length, 0);
+    eq('8.3b 无 douyinPlayAddr 注入', envB.state.injectCalls.filter((c) => c.name === 'douyinPlayAddr').length, 0);
+    const mdB = (envB.state.notes[0] && envB.state.notes[0].text) || '';
+    const DB = envB.s.DOUYIN;
+    ok('8.3b md 含未配置原文', mdB.indexOf(DB.OCR_UNCONFIGURED_NOTE) >= 0);
+    ok('8.3b md ocr: false', /^ocr: false$/m.test(mdB));
+    ok('8.3b 摘要含同一句', typeof rB.out === 'string' && rB.out.indexOf(DB.OCR_UNCONFIGURED_NOTE) >= 0);
+  }
+
+  // 8.3c ocr:false + 已配置：强制关，输出与旧实现（不传 ocr 的旧渲染路径）一致（AC1.3）
+  {
+    const envFalse = loadHost({ fetchImpl: () => resp(200, {}) });
+    const rFalse = await runTool(envFalse, 'douyin_note', { url: ID, transcript: false, ocr: false });
+    ok('8.3c 不抛错', rFalse.ok === true, rFalse.ok ? '' : rFalse.msg);
+    eq('8.3c 零 fetch', envFalse.state.fetchCalls.length, 0);
+    const mdFalse = (envFalse.state.notes[0] && envFalse.state.notes[0].text) || '';
+    ok('8.3c md 不含 ocr: 键', mdFalse.indexOf('ocr:') < 0);
+    ok('8.3c md 不含 ## 画面文字 / ## 截图', mdFalse.indexOf('## 画面文字') < 0 && mdFalse.indexOf('## 截图') < 0);
+    ok('8.3c 摘要不出现画面文字行', typeof rFalse.out === 'string' && rFalse.out.indexOf('画面文字') < 0);
+    // 与旧实现（不传 ocr = 旧渲染路径）逐字节一致：同一沙箱用纯函数直接生成基线
+    // 只归一 `fetched:` 时间行（两次默认取当天，不为了让断言恒真而放宽其它内容）
+    const DF = envFalse.s.DOUYIN;
+    const baseInfo = DF.normalizeInfo({
+      aweme_id: ID, desc: '文案内容', author: { nickname: '作者' },
+      statistics: {}, images: [], create_time: '', music: { title: '' },
+    });
+    const baseline = DF.buildNote(baseInfo, [], {
+      url: 'https://www.douyin.com/video/' + ID,
+      source: 'douyin-page',
+      commentSource: '评论区未加载',
+    });
+    const stripFetched = (x) => x.replace(/^fetched: .*$/m, 'fetched: <date>');
+    ok('8.3c ocr:false 与旧实现输出逐字节一致（忽略 fetched 日期行）', stripFetched(mdFalse) === stripFetched(baseline));
+  }
+
+  // 8.4 ocr:true + 未配置：强制开但零请求，写失败分支（与未配置提醒可区分）（AC1.4）
+  {
+    const env4 = loadHost({ token: '', fetchImpl: () => resp(200, {}) });
+    const r4 = await runTool(env4, 'douyin_note', { url: ID, ocr: true, transcript: false });
+    ok('8.4 不抛错', r4.ok === true, r4.ok ? '' : r4.msg);
+    eq('8.4 零 fetch', env4.state.fetchCalls.length, 0);
+    const md4 = (env4.state.notes[0] && env4.state.notes[0].text) || '';
+    const D4 = env4.s.DOUYIN;
+    ok('8.4 md 含「画面文字未取到：未配置抖音助手后端」', md4.indexOf('画面文字未取到：未配置抖音助手后端') >= 0);
+    ok('8.4 不含未配置提醒原文（两种文案互不冒充）', md4.indexOf(D4.OCR_UNCONFIGURED_NOTE) < 0);
+    ok('8.4 md ocr: false', /^ocr: false$/m.test(md4));
+  }
+
+  // 8.5 图文作品 + auto + 已配置：不适用，不请求、不写两节（AC1.7 / D3）
+  {
+    const env5 = loadHost({
+      inject: (req) => {
+        if (req.func && req.func.name === 'douyinInfo') {
+          return {
+            ok: true,
+            source: 'pathname',
+            raw: { aweme_id: ID, aweme_type: 68, desc: '图文', author: { nickname: '作者' }, statistics: {}, images: [], create_time: '', music: { title: '' } },
+            pageIdentity: { awemeId: ID, source: 'pathname' },
+          };
+        }
+        if (req.func && req.func.name === 'douyinComments') {
+          return { ok: true, comments: [], atBottom: true, hasArea: false, modal: false, login: false };
+        }
+        return { ok: true, playAddr: PLAY, source: 'dom', host: 'v3-web.douyinvod.com', debug: { probed: [] } };
+      },
+      fetchImpl: () => resp(202, { jobId: 'o5' }),
+    });
+    const r5 = await runTool(env5, 'douyin_note', { url: ID, transcript: false });
+    ok('8.5 不抛错', r5.ok === true, r5.ok ? '' : r5.msg);
+    eq('8.5 0 次 /v1/ocr 请求', env5.state.fetchCalls.filter((c) => c.u === BASE + '/v1/ocr').length, 0);
+    const md5 = (env5.state.notes[0] && env5.state.notes[0].text) || '';
+    ok('8.5 md 无 ocr: 键', md5.indexOf('ocr:') < 0);
+    ok('8.5 md 无 ## 画面文字', md5.indexOf('## 画面文字') < 0);
+  }
+
+  // 8.6 图文作品 + auto + 未配置：不适用（与「未配置」不同），零请求、不写两节、不写提醒（AC1.7 / I5 / verify F1/F2）
+  {
+    const env6 = loadHost({
+      token: '',
+      inject: (req) => {
+        if (req.func && req.func.name === 'douyinInfo') {
+          return {
+            ok: true,
+            source: 'pathname',
+            raw: { aweme_id: ID, aweme_type: 68, desc: '图文', author: { nickname: '作者' }, statistics: {}, images: [], create_time: '', music: { title: '' } },
+            pageIdentity: { awemeId: ID, source: 'pathname' },
+          };
+        }
+        if (req.func && req.func.name === 'douyinComments') {
+          return { ok: true, comments: [], atBottom: true, hasArea: false, modal: false, login: false };
+        }
+        return { ok: true, playAddr: PLAY, source: 'dom', host: 'v3-web.douyinvod.com', debug: { probed: [] } };
+      },
+      fetchImpl: () => resp(200, {}),
+    });
+    const r6 = await runTool(env6, 'douyin_note', { url: ID, transcript: false });
+    ok('8.6 不抛错', r6.ok === true, r6.ok ? '' : r6.msg);
+    eq('8.6 零 fetch', env6.state.fetchCalls.length, 0);
+    const md6 = (env6.state.notes[0] && env6.state.notes[0].text) || '';
+    const D6 = env6.s.DOUYIN;
+    ok('8.6 md 无 ocr: 键（不适用≠未配置）', md6.indexOf('ocr:') < 0);
+    ok('8.6 md 无 ## 画面文字 / ## 截图', md6.indexOf('## 画面文字') < 0 && md6.indexOf('## 截图') < 0);
+    ok('8.6 md 不写未配置提醒', md6.indexOf(D6.OCR_UNCONFIGURED_NOTE) < 0);
+    ok('8.6 摘要不出现画面文字', typeof r6.out === 'string' && r6.out.indexOf('画面文字') < 0);
+  }
 }
 
 /* ── [9] 合规：源码 / 输出不含 token ──────────────────────────────────────── */

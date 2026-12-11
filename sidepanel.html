@@ -33,9 +33,14 @@
       <span class="hint" id="hint">Enter 发送 · Shift+Enter 换行</span>
     </div>
     <div class="composer-row">
-      <textarea id="input" rows="1" placeholder="问点什么，或让它操作当前页面…"></textarea>
+      <!-- 命令面板（/ 与 @）：同一浮层两种模式，键盘优先
+           std: STD-113 | WAI-ARIA 1.2 listbox/option | 容器 role=listbox + aria-label；选项由 sidepanel.js 动态写入 role=option/aria-selected
+           std: STD-118 | Chrome MV3 扩展页（side panel）| 纯扩展页 DOM，不新增权限、不改 manifest -->
+      <textarea id="input" rows="1" aria-expanded="false" aria-controls="cmdPanel" aria-autocomplete="list"
+        placeholder="问点什么，或让它操作当前页面…"></textarea>
       <button id="btnSend" class="primary" title="发送">发送</button>
       <button id="btnStop" class="danger hidden" title="停止">停止</button>
+      <div id="cmdPanel" class="cmd-panel hidden" role="listbox" aria-label="命令与引用"></div>
     </div>
   </footer>
 

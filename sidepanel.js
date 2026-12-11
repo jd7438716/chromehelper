@@ -69,6 +69,145 @@
     return t.length > n ? t.slice(0, n) + '…' : t;
   };
 
+  /* #region command-pure */
+  // 侧栏输入框 `/` 与 `@` 命令面板的**纯逻辑**：零 DOM、零 IO、零业务全局引用。
+  // 这样 dev/test-commands.mjs 能把这段原样抽出来在 node:vm 里跑，避免「测试实现与线上实现漂移」。
+  // std: STD-120 | 项目既有约定 — 测试即契约（可抽取纯块）| 区域内不得引用任何 DOM 或业务全局（抽取后在 Node 里跑，引用即失败）
+  // std: STD-116 | OWASP ASVS 4.0.3 V5 输入校验 | 外部文本单行折叠 + 截断 80；笔记条数上限 10；非数组入参容错
+  const CMD_PURE = (function () {
+    const BUILTINS = [
+      { kind: 'command', id: 'new', name: '新对话', description: '开一个新对话（等同顶部 ＋）' },
+      { kind: 'command', id: 'notes', name: '笔记库', description: '打开笔记库（等同顶部 📚）' },
+      { kind: 'command', id: 'skills', name: '技能管理', description: '打开技能管理（等同顶部 ✦）' },
+      { kind: 'command', id: 'settings', name: '设置', description: '打开设置（等同顶部 ⚙）' },
+    ];
+    const MAX_NOTES = 10;
+    const MAX_TITLE = 80;
+
+    /** 单行化：去 CR/LF、折叠连续空白、trim、截断（超长补 …）。空值 → '' */
+    function oneLine(s, max) {
+      const raw = typeof s === 'string' ? s : (s == null ? '' : String(s));
+      const lim = Number.isFinite(max) && max > 0 ? Math.floor(max) : MAX_TITLE;
+      const flat = raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!flat) return '';
+      return flat.length > lim ? flat.slice(0, lim) + '…' : flat;
+    }
+
+    const lower = (s) => String(s == null ? '' : s).toLowerCase();
+    const matches = (hay, needle) => lower(hay).indexOf(needle) >= 0;
+
+    /** S1：值以 `/` 开头 + 光标在末尾 + `/` 后无空白 → {query}，否则 null */
+    function slashQuery(text, caret) {
+      const t = String(text == null ? '' : text);
+      const c = Number.isFinite(caret) ? caret : t.length;
+      if (t.charAt(0) !== '/') return null;
+      if (c !== t.length) return null;
+      const q = t.slice(1);
+      if (/\s/.test(q)) return null;
+      return { query: q };
+    }
+
+    /** S5：光标左侧紧贴 `@token`（@ 在开头或前导空白、token 无空白、光标在末尾或后接空白）→ {start, query} */
+    function atQuery(text, caret) {
+      const t = String(text == null ? '' : text);
+      const c = Number.isFinite(caret) ? caret : t.length;
+      if (c < 0 || c > t.length) return null;
+      if (c < t.length && !/\s/.test(t.charAt(c))) return null;
+      let i = c - 1;
+      while (i >= 0 && t.charAt(i) !== '@' && !/\s/.test(t.charAt(i))) i--;
+      if (i < 0 || t.charAt(i) !== '@') return null;
+      const before = i > 0 ? t.charAt(i - 1) : '';
+      if (before && !/\s/.test(before)) return null;
+      return { start: i, query: t.slice(i + 1, c) };
+    }
+
+    /** 大小写不敏感子串过滤 id / name / description（空查询 = 原序全量） */
+    function filterCommands(items, q) {
+      const list = Array.isArray(items) ? items : [];
+      const needle = lower(String(q == null ? '' : q).trim());
+      if (!needle) return list.slice();
+      return list.filter((it) => it && (matches(it.id, needle) || matches(it.name, needle) || matches(it.description, needle)));
+    }
+
+    /** 把激活 skill 映射成面板项（kind=skill），再走同一套过滤 */
+    function filterSkills(skills, q) {
+      const list = Array.isArray(skills) ? skills : [];
+      const mapped = list.filter((s) => s && s.id).map((s) => ({
+        kind: 'skill',
+        id: String(s.id),
+        name: String(s.name || s.id),
+        description: String(s.description || ''),
+      }));
+      return filterCommands(mapped, q);
+    }
+
+    /** 笔记过滤（title/author/id），保持 list() 的新→旧顺序，最多 limit（默认 10）条 */
+    function filterNotes(notes, q, limit) {
+      const list = Array.isArray(notes) ? notes : [];
+      const max = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : MAX_NOTES;
+      const needle = lower(String(q == null ? '' : q).trim());
+      const hit = needle
+        ? list.filter((n) => n && (matches(n.title, needle) || matches(n.author, needle) || matches(n.id, needle)))
+        : list.slice();
+      return hit.slice(0, max);
+    }
+
+    /** S3：选中 skill 只写意图文本，不发送 */
+    function skillInsertText(skill) {
+      const id = skill && skill.id != null ? String(skill.id) : '';
+      return '使用 skill ' + id + '：';
+    }
+
+    /** S7/S8：引用笔记文案（标题单行截断，空标题兜底「无标题」） */
+    function noteInsertText(note) {
+      const n = note || {};
+      const id = n.id == null ? '' : String(n.id);
+      const title = oneLine(n.title, MAX_TITLE) || '无标题';
+      return '引用笔记 ' + id + '（' + title + '）：';
+    }
+
+    /** 选中项回环移动；total<=0 → -1 */
+    function moveCursor(index, delta, total) {
+      const n = Number(total) || 0;
+      if (n <= 0) return -1;
+      const i = Number.isFinite(Number(index)) ? Math.floor(Number(index)) : 0;
+      const d = Number(delta) || 0;
+      return ((i + d) % n + n) % n;
+    }
+
+    /** S11：中文输入法组字期间（isComposing / keyCode 229 / key 'Process'）一律不响应 */
+    function isComposingEvent(e) {
+      return !!(e && (e.isComposing === true || e.keyCode === 229 || e.key === 'Process'));
+    }
+
+    /** S9/S10：键盘分派（组字优先 → 面板关 = 既有发送语义 → 面板开 = 选中/关闭/移动） */
+    function keyAction(s) {
+      const st = s || {};
+      const key = String(st.key == null ? '' : st.key);
+      const count = Number(st.count) || 0;
+      if (st.isComposing) return { action: 'none' };
+      if (!st.panelOpen) {
+        if (key === 'Enter' && !st.shift) return { action: 'send' };
+        return { action: 'none' };
+      }
+      if (key === 'Escape') return { action: 'close' };
+      if (key === 'ArrowDown') return count > 0 ? { action: 'move', delta: 1 } : { action: 'none' };
+      if (key === 'ArrowUp') return count > 0 ? { action: 'move', delta: -1 } : { action: 'none' };
+      if (key === 'Enter' || key === 'Tab') {
+        // Shift+Enter 面板打开时仍放行换行（面板随输入关闭），不拦截
+        return st.shift ? { action: 'none' } : { action: 'select' };
+      }
+      return { action: 'none' };
+    }
+
+    return {
+      BUILTINS, MAX_NOTES, MAX_TITLE,
+      oneLine, slashQuery, atQuery, filterCommands, filterSkills, filterNotes,
+      skillInsertText, noteInsertText, moveCursor, isComposingEvent, keyAction,
+    };
+  })();
+  /* #endregion command-pure */
+
   // ───────────── 持久化 ─────────────
   async function loadState() {
     const got = await chrome.storage.local.get(['settings', 'sessions', 'currentId', 'skills', 'siteRules']);
@@ -794,10 +933,16 @@
     autoGrow();
     runTurn(text);
   }
-  inputEl.addEventListener('input', autoGrow);
+  // std: STD-113 | WAI-ARIA 1.2 listbox/option | 面板打开时 Enter/Tab 只选中（onComposerKeydown 先于发送分支）
+  // std: STD-114 | WCAG 2.2 AA 2.1.1 键盘可达 | / @ ↑ ↓ Enter Tab Escape 全键盘可完成
+  inputEl.addEventListener('input', (e) => { autoGrow(); onComposerInput(e); });
   inputEl.addEventListener('keydown', (e) => {
+    if (onComposerKeydown(e)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
+  // 方向键/点击移动光标后也要重算面板（内部幂等，cmdSeq 防止异步结果覆盖新输入）
+  inputEl.addEventListener('keyup', (e) => { if (CMD_PURE.isComposingEvent(e)) return; refreshCmdPanel(); });
+  inputEl.addEventListener('click', () => { refreshCmdPanel(); });
   btnSend.onclick = send;
   btnStop.onclick = () => { if (currentAbort) currentAbort.abort(); };
   $('#btnNew').onclick = async () => {
@@ -807,6 +952,278 @@
     renderTranscript([]);
   };
   $('#btnSessions').onclick = () => sessionsBar.classList.toggle('hidden');
+
+  // ───────────── 命令面板（`/` 与 `@`）─────────────
+  // 一个浮层两种模式：slash = 内置命令 + 启用 skill；at = 笔记库元信息。
+  // std: STD-115 | OWASP Top 10 2021 A03 注入 | 面板所有文本只经 el(tag,cls,text)→textContent；无 innerHTML
+  // std: STD-118 | Chrome MV3 扩展页 | 只用扩展页稳定 DOM API（selectionStart/setSelectionRange/setAttribute/mousedown）
+  const cmdPanelEl = $('#cmdPanel');
+  const KIND_LABEL = { command: '命令', skill: 'skill', note: '笔记' };
+  let cmdItems = [];      // 当前可选项 [{kind,id,name?,description?,title?,author?,createdAt?,start?}]
+  let cmdIndex = 0;       // 选中下标
+  let cmdMode = null;     // 'slash' | 'at' | null
+  let cmdNotes = null;    // 本面板期间的笔记快照（懒加载）
+  let cmdNotesLoading = false;
+  let cmdNotesError = false;
+  let cmdTokenStart = -1; // at 模式：@token 起点（只替换这一段，前后文本不动）
+  let cmdSeq = 0;         // 异步竞态守卫
+  let cmdMuted = false;   // Escape / 点外部关闭后，直到下一次输入前不自动重开
+
+  function openCmdPanel() {
+    if (!cmdPanelEl) return;
+    cmdPanelEl.classList.remove('hidden');
+    inputEl.setAttribute('aria-expanded', 'true');
+  }
+
+  function closeCmdPanel() {
+    cmdSeq++;             // 作废在途 list()，避免回来后覆盖新状态
+    cmdMode = null;
+    cmdItems = [];
+    cmdIndex = 0;
+    cmdNotes = null;      // 关闭即丢弃内存快照（不缓存用户笔记元信息）
+    cmdNotesLoading = false;
+    cmdNotesError = false;
+    cmdTokenStart = -1;
+    if (cmdPanelEl) {
+      cmdPanelEl.classList.add('hidden');
+      cmdPanelEl.replaceChildren();
+    }
+    inputEl.setAttribute('aria-expanded', 'false');
+    inputEl.removeAttribute('aria-activedescendant');
+  }
+
+  function muteCmdPanel() {
+    // 主动关闭（Escape / 点外部）：内容保留，但不要被紧随其后的 keyup/click 立刻重新打开
+    cmdMuted = true;
+    closeCmdPanel();
+  }
+
+  function placeCaretEnd() {
+    const n = inputEl.value.length;
+    try { inputEl.setSelectionRange(n, n); } catch (_) {}
+  }
+
+  const cmdItemSub = (it) => {
+    if (it.kind === 'note') {
+      const author = String(it.author || '未知作者');
+      return author + ' · ' + noteTime(it.createdAt);
+    }
+    return String(it.description || '');
+  };
+
+  function renderCmdPanel() {
+    if (!cmdPanelEl) return;
+    cmdPanelEl.replaceChildren();
+    if (cmdMode === null) return;
+    if (!cmdItems.length) {
+      // 空态三说法：没有匹配 / 笔记库为空 / 笔记库不可用（加载中给占位，不算空态）
+      let msg = '没有匹配的项';
+      if (cmdMode === 'at') {
+        msg = cmdNotesError ? '笔记库不可用' : (cmdNotesLoading ? '加载中…' : '笔记库为空');
+      }
+      cmdPanelEl.appendChild(el('div', 'cmd-empty', msg));
+      inputEl.removeAttribute('aria-activedescendant');
+      return;
+    }
+    if (cmdIndex < 0) cmdIndex = 0;
+    if (cmdIndex >= cmdItems.length) cmdIndex = cmdItems.length - 1;
+    for (let i = 0; i < cmdItems.length; i++) {
+      const it = cmdItems[i];
+      const active = i === cmdIndex;
+      const row = el('div', 'cmd-item' + (active ? ' active' : ''));
+      // std: STD-113 | WAI-ARIA 1.2 | role=option + aria-selected（当前项 true、其余 false）
+      row.setAttribute('role', 'option');
+      row.id = 'cmdOpt-' + i;
+      row.setAttribute('aria-selected', active ? 'true' : 'false');
+      row.dataset.i = String(i);
+      row.appendChild(el('span', 'cmd-item-kind', KIND_LABEL[it.kind] || ''));
+      row.appendChild(el('span', 'cmd-item-title', String(it.kind === 'note' ? (it.title || '无标题') : (it.name || it.id || ''))));
+      row.appendChild(el('span', 'cmd-item-sub', cmdItemSub(it)));
+      cmdPanelEl.appendChild(row);
+    }
+    inputEl.setAttribute('aria-activedescendant', 'cmdOpt-' + cmdIndex);
+  }
+
+  // std: STD-121 | W3C IndexedDB 3.0（只读消费）| 只调 NOTES_STORE.list()（既有 createdAt 降序），不写、不 open
+  // std: STD-117 | PIPL 2021 最小必要 | 只取标题/作者/时间等元信息，不读正文、不上报、不写日志
+  async function loadPanelNotes(q) {
+    cmdNotesLoading = true;
+    cmdNotesError = false;
+    cmdItems = [];
+    const seq = ++cmdSeq;
+    renderCmdPanel();
+    if (typeof NOTES_STORE === 'undefined' || !NOTES_STORE || typeof NOTES_STORE.list !== 'function') {
+      cmdNotesLoading = false;
+      cmdNotes = [];
+      cmdNotesError = true;
+      renderCmdPanel();
+      return;
+    }
+    try {
+      const rows = await NOTES_STORE.list();
+      if (seq !== cmdSeq || cmdMode !== 'at') return;
+      cmdNotes = Array.isArray(rows) ? rows : [];
+    } catch (_) {
+      if (seq !== cmdSeq || cmdMode !== 'at') return;
+      cmdNotes = [];
+      cmdNotesError = true;
+    }
+    cmdNotesLoading = false;
+    if (cmdMode !== 'at') return;
+    cmdItems = CMD_PURE.filterNotes(cmdNotes, q, CMD_PURE.MAX_NOTES);
+    renderCmdPanel();
+  }
+
+  function refreshCmdPanel() {
+    if (!cmdPanelEl) return;
+    if (cmdMuted) return;
+    const v = inputEl.value;
+    const caret = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : v.length;
+    const sq = CMD_PURE.slashQuery(v, caret);
+    if (sq) {
+      const changed = cmdMode !== 'slash';
+      cmdMode = 'slash';
+      cmdTokenStart = -1;
+      cmdNotesLoading = false;
+      cmdNotesError = false;
+      cmdItems = CMD_PURE.filterCommands(CMD_PURE.BUILTINS, sq.query)
+        .concat(CMD_PURE.filterSkills(activeSkills(), sq.query));
+      if (changed) cmdIndex = 0;
+      openCmdPanel();
+      renderCmdPanel();
+      return;
+    }
+    const aq = CMD_PURE.atQuery(v, caret);
+    if (aq) {
+      const sameMode = cmdMode === 'at';
+      cmdMode = 'at';
+      cmdTokenStart = aq.start;
+      openCmdPanel();
+      if (sameMode && cmdNotes) {
+        cmdItems = CMD_PURE.filterNotes(cmdNotes, aq.query, CMD_PURE.MAX_NOTES);
+        renderCmdPanel();
+      } else {
+        if (!sameMode) cmdIndex = 0;
+        loadPanelNotes(aq.query);
+      }
+      return;
+    }
+    closeCmdPanel();
+  }
+
+  function onComposerInput(e) {
+    // S11：中文输入法组字期间（含 composition 触发的 input 事件）一律不弹面板
+    if (CMD_PURE.isComposingEvent(e)) return;
+    cmdMuted = false;   // 用户重新输入 → 解除主动关闭状态
+    refreshCmdPanel();
+  }
+
+  // 内置命令复用既有动作（不复制业务逻辑）；重复 showModal 会抛 InvalidStateError → 只提示不冒泡
+  function runCommand(id) {
+    try {
+      if (id === 'new') {
+        const b = $('#btnNew');
+        if (b) b.click();
+        return;
+      }
+      if (id === 'notes') {
+        renderNotes();
+        const d = $('#notes');
+        if (d) d.showModal();
+        return;
+      }
+      if (id === 'skills') {
+        renderSkills();
+        const d = $('#skills');
+        if (d) d.showModal();
+        return;
+      }
+      if (id === 'settings') openSettings();
+    } catch (_) {
+      appendNotice('面板已打开', 'warn');
+    }
+  }
+
+  function selectCmdItem(i) {
+    const it = cmdItems[i];
+    if (!it) return;
+    if (it.kind === 'command') {
+      inputEl.value = '';
+      closeCmdPanel();
+      runCommand(it.id);
+      inputEl.focus();
+      placeCaretEnd();
+      autoGrow();
+      return;
+    }
+    if (it.kind === 'skill') {
+      inputEl.value = CMD_PURE.skillInsertText(it);
+      closeCmdPanel();
+      inputEl.focus();
+      placeCaretEnd();
+      autoGrow();
+      return;
+    }
+    // note：只替换 @token 这一段，保留前后文本（S7 / I3）
+    const v = inputEl.value;
+    const caret = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : v.length;
+    const start = cmdTokenStart >= 0 ? cmdTokenStart : caret;
+    const text = CMD_PURE.noteInsertText(it);
+    const next = v.slice(0, start) + text + v.slice(caret);
+    closeCmdPanel();
+    inputEl.value = next;
+    inputEl.focus();
+    try { inputEl.setSelectionRange(start + text.length, start + text.length); } catch (_) {}
+    autoGrow();
+  }
+
+  function onComposerKeydown(e) {
+    const act = CMD_PURE.keyAction({
+      panelOpen: cmdMode !== null,
+      count: cmdItems.length,
+      key: e.key,
+      shift: e.shiftKey,
+      isComposing: CMD_PURE.isComposingEvent(e),
+    });
+    if (act.action === 'select') {
+      // 面板打开时 Enter/Tab 只选中，绝不透传给发送分支（I1）
+      e.preventDefault();
+      e.stopPropagation();
+      if (cmdItems.length) selectCmdItem(cmdIndex);
+      return true;
+    }
+    if (act.action === 'close') {
+      e.preventDefault();
+      muteCmdPanel();
+      return true;
+    }
+    if (act.action === 'move') {
+      e.preventDefault();
+      if (cmdItems.length) {
+        cmdIndex = CMD_PURE.moveCursor(cmdIndex, act.delta, cmdItems.length);
+        renderCmdPanel();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  if (cmdPanelEl) {
+    // 选项用 div + mousedown.prevent，避免点面板时输入框失焦（I4）
+    cmdPanelEl.addEventListener('mousedown', (e) => { e.preventDefault(); });
+    cmdPanelEl.addEventListener('click', (e) => {
+      const row = e.target && e.target.closest ? e.target.closest('.cmd-item') : null;
+      if (!row) return;
+      const i = Number(row.dataset.i);
+      if (Number.isFinite(i)) selectCmdItem(i);
+    });
+  }
+  document.addEventListener('mousedown', (e) => {
+    if (cmdMode === null) return;
+    if (e.target === inputEl) return;
+    if (cmdPanelEl && e.target && cmdPanelEl.contains(e.target)) return;
+    muteCmdPanel();
+  });
 
   // ───────────── 设置 ─────────────
   function openSettings() {

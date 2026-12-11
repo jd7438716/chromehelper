@@ -3,14 +3,14 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-11（0.9.4：抖音收藏夹 / 合集批量改为**默认不限量 + 全局去重**（`douyin:seen` / `forgetSeen`）；失效 id 的错误语义 + 页面手势〔双击/拖拽/悬停/右键/中键/长按/轨迹/滚轮/键盘/选区〕+ E2E 冷启动去抖；抖音画面 OCR〔`douyin_ocr` / `douyin_note.ocr`，默认关〕）。扩展版本 `0.9.4`。
+> 最后更新：2026-12-11（0.9.4：抖音收藏夹 / 合集批量改为**默认不限量 + 全局去重**（`douyin:seen` / `forgetSeen`）；失效 id 的错误语义 + 页面手势〔双击/拖拽/悬停/右键/中键/长按/轨迹/滚轮/键盘/选区〕+ E2E 冷启动去抖；抖音画面 OCR〔`douyin_ocr` / `douyin_note.ocr`〕）。**默认策略变更**：抖音笔记默认 auto 逐字稿 + auto 画面 OCR，学习笔记为默认交付；合集 OCR 默认关。扩展版本 `0.9.4`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
 
 ## 接手先看这 5 行
 
-- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：1485 单测（含笔记库 91） / 57 页面断言 / 33+17+27+40 四套 E2E
+- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：1521 单测（含笔记库 91） / 57 页面断言 / 33+17+27+40 四套 E2E
 - 想改东西：先读 **第 4 节铁律**（6 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
 - 改完验证：`第 6 节` 四套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
 - 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
@@ -38,7 +38,7 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（纯逻辑十二套，全部应绿：19 + 27 + 31 + 51 + 80 + 105 + 341 + 151 + 242 + 207 + 140 + 91 = 1485）
+# 4. 验证没坏（纯逻辑十二套，全部应绿：19 + 27 + 31 + 51 + 80 + 105 + 341 + 151 + 242 + 207 + 176 + 91 = 1521）
 node dev/test-compact.mjs    # 19
 node dev/test-skills.mjs     # 27（新增 douyin-to-markdown 多一条解析断言）
 node dev/test-sessions.mjs   # 31
@@ -49,7 +49,7 @@ node dev/test-douyin.mjs     # 341（抖音：链接 / 短链 / 分享口令 / �
 node dev/test-douyin-page.mjs # 151（抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 无 SSR 时可见 DOM 富提取 / 封面白名单（含 og:image）/ 作者排除 self / 统计 DOM 解析 / 回复 isReply / 评论默认 30）
 node dev/test-douyin-collection.mjs # 242（收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成）
 node dev/test-douyin-transcript.mjs # 207（逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败分支 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与 5MB 体积 / 图片内嵌与 4MB 预算）
-node dev/test-douyin-ocr.mjs # 140（画面 OCR：契约 / 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done / 固定 180s 超时 / 截图白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note({ocr:true}) 集成 / token 合规）
+node dev/test-douyin-ocr.mjs # 176（画面 OCR：契约（三态 description + 合集默认关）/ 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done / 固定 180s 超时 / 截图白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / token 合规）
 node dev/test-notes.mjs     # 91（笔记库：纯函数 / 存储层（内存适配器）/ 宿主自动入库与 note_list·note_get·note_delete）
 ```
 
@@ -164,6 +164,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   **全局去重**（`douyin:seen`，`{awemeId: {title, fetchedAt, listKey}}`）：按 `awemeId` 跨收藏夹/跨合集/跨次去重，
   条目上限 5000（按 `fetchedAt` 淘汰最旧），每 10 条 + 收尾各 flush 一次；`dedupe:"off"` 关闭去重（进度仍生效）；
   写失败/无 storage 时降级为「去重索引未保存」，本次只在进程内去重。
+  新增 `ocr` 参数（boolean，**默认关**，批量不 OCR）：只有 `ocr:true` 时才逐条请求 `/v1/ocr`，每条小节在「评论摘要」之后追加画面文字与截图计数（成本 × 条数）；合集不适用 auto（非 `true` 一律视为关）。
   两种清空语义：`reset:true` 只清当前列表进度（不动 `douyin:seen`）；`forgetSeen:true` 清空 `douyin:seen`（不动进度）。
   进度 key = `DOUYIN.collectionKey(规范化列表 URL)`，只记成功 id，无 storage 时降级为「未保存进度」。
   断点续跑：进度与去重过滤都在全量枚举结果上算，再从尚未完成的条目里取批次（`limit` 0 = 全部）。
@@ -180,10 +181,10 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   **不变量**：未配置零请求；只有一次 POST；轮询 ≤ `ceil(maxWaitSec/2)+1` 次；abort 后不再发请求；
   token 只进 `authorization` 头；失败一律中文可归因，**不得**把失败/0 段说成「没有语音」；逐字稿失败时文案笔记照常落盘。
 - **抖音画面 OCR**（本次新增）：`douyin_ocr` / `douyin_note.ocr` 把播放直链发给同一个后端抽帧识别**画面文字**
-  （`[mm:ss]` 分段）并给出关键截图地址（`/assets/` 公开只读，只列 URL、不下载、不转存）。默认 **关**（严格 `=== true` 才请求），
+  （`[mm:ss]` 分段）并给出关键截图地址（`/assets/` 公开只读，只列 URL、不下载、不转存）。`douyin_note.ocr` **默认 auto**（与逐字稿同构：未传 = 配了 token 就抽帧，没配就零请求并在正文写「画面文字：未配置后端，本次未生成」；`false` 强制关、`true` 强制开），
   默认 **40 帧 / 1s 间隔**（夹 1–80 / 0.5–5），轮询固定 **180s**；截图只接受与后端同源的 `/assets/` 路径，
   外域 / `//evil.com/...` / `..` / query·hash 整条丢弃并计入 `droppedScreenshots`；失败（404 未部署 / 401 / 429 / 5xx / 超时）
-  一律中文可归因且**文案笔记照常落盘**；笔记最多列 20 张（超出写「另有 N 张未列出」）。测试 `dev/test-douyin-ocr.mjs` 140 项。
+  一律中文可归因且**文案笔记照常落盘**；笔记最多列 20 张（超出写「另有 N 张未列出」）。测试 `dev/test-douyin-ocr.mjs` 176 项。
 - **Chat 模式**：服务端联网搜索（`deepseek_web_search`，**免服务费**）
 - **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 5 个（含 `youtube-to-markdown` / `douyin-to-markdown`）
 - **上下文压缩**：超 24k token 把旧轮次压成摘要注入 system
@@ -289,10 +290,13 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 
 ### 3.3 画面 OCR（douyin_ocr / douyin_note.ocr）
 
+> **默认交付 = 学习笔记**：`douyin_note({ comments: 30 })`（逐字稿/OCR auto）→ 助手按 7 段骨架重构 → `save_note`；
+> 用户说「原样 / 不要重构 / 只要素材」时直接交付原始 md。成本：逐字稿 ≈ 30 秒 / 4 分钟视频，OCR ≈ 10–20 秒 / 4 分钟（40 帧）。
+
 > 与逐字稿**同一个后端与 token**（`https://douyin-helper.xiaozhai.dev`），抽帧识别画面文字并给出关键截图地址。
 > 本仓仍只做客户端：不托管 OCR、不下载图片、不转存。
 
-**默认关**：`douyin_note({ ocr: true })` 才请求（严格 `=== true`，`"true"` 字符串不算）；单独工具 `douyin_ocr` 另有一份 schema。
+**默认 auto**（`douyin_note.ocr`）：未传 = 配了 token 就请求 / 没配就零请求 + 正文提醒；`false` 强制关（严格 `=== false`）、`true` 强制开（`"true"` 字符串按 auto，不当作开）；单独工具 `douyin_ocr` 另有一份 schema。图文作品（无视频帧）auto 不适用，显式 `true` 才尝试。
 工具参数：`url`（省略用当前抖音页）、`maxFrames`（默认 **40**，夹 **1–80**）、`intervalSec`（默认 **1.0**，夹 **0.5–5**）；
 `douyin_note.ocrMaxFrames` 同上。**不传 `min_confidence`**（用后端默认阈值）。
 
@@ -315,10 +319,11 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 - **未决（口径固定，不扩参数）**：
   - 轮询固定 **180s**，**不提供** `maxWaitSec` / `timeout` 参数；
   - 笔记最多列 **20 张**截图，超出只给数量；工具输出同样最多 20 条；
-  - `ocr` 默认 **false**（成本高，且会把播放直链发给后端）；
+  - `douyin_note.ocr` 默认 **auto**（配了 token 才请求；未配置零请求 + 正文提醒）；
+  - 合集默认不 OCR（`ocr` 默认**关**，只有显式 `true` 才逐条请求，成本 × 条数）；
   - 部署前调用返回 **404** → 文案「后端未提供画面 OCR（可能未部署）」，不重试、不改写成其它失败；
   - 不做本地 OCR / 不做本地抽帧（抽帧在后端）。
-- **测试**：`node dev/test-douyin-ocr.mjs`（140 项，全桩、不联网）。
+- **测试**：`node dev/test-douyin-ocr.mjs`（176 项，全桩、不联网）。
 
 ---
 
@@ -573,7 +578,7 @@ node dev/test-douyin.mjs    # 341 项：抖音纯函数层（链接 / 归一 / �
 node dev/test-douyin-page.mjs # 151 项：抖音页面注入层（含可见 DOM 富提取与身份门 / 作者排除 self / 统计 DOM 解析 / 封面白名单（含 og:image）/ 回复 isReply / 评论默认 30 / 只读静态断言）
 node dev/test-douyin-collection.mjs # 242 项：收藏夹/合集批量（纯函数 / 假 DOM / 宿主桩）
 node dev/test-douyin-transcript.mjs # 207 项：逐字稿 + save_note + embedImages（未配置 / 错误映射 / 轮询 / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / auto 三态 / 地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与 5MB / 4MB 内嵌预算）
-node dev/test-douyin-ocr.mjs # 140 项：画面 OCR（契约 / 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done / 固定 180s 超时 / 截图白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note({ocr:true}) 集成 / token 合规）
+node dev/test-douyin-ocr.mjs # 176 项：画面 OCR（契约（三态 + 合集默认关）/ 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done / 固定 180s 超时 / 截图白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / token 合规）
 node dev/test-notes.mjs     # 91 项：笔记库纯函数 / 存储层（内存适配器）/ 宿主自动入库与 note_list·note_get·note_delete
 ```
 
@@ -640,7 +645,7 @@ commit      以 git log -1 为准（工作区：抖音逐字稿 douyin_transcrip
 version     0.9.4（未发布；manifest.json 本次不动。笔记库为向后兼容新增，**候选 0.9.5**，发版时统一 bump）
 dist/       27 个文件，约 501 KB（513506 字节；含 icons/ 四张图与 notes.js / notes-store.js）
 工具数      17（不加载 lib/douyin.js，dev/test-host.mjs 锁）/ 23（DOUYIN 载入后：+ douyin_info / douyin_note / douyin_collection / douyin_transcript / douyin_ocr / save_note）/ 26（再加载笔记库两库：+ note_list / note_get / note_delete）
-测试        19 + 27 + 31 + 51 + 80 + 105 + 341 + 151 + 242 + 207 + 140 + 91 = 1485 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
+测试        19 + 27 + 31 + 51 + 80 + 105 + 341 + 151 + 242 + 207 + 176 + 91 = 1521 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
             （逐字稿与画面 OCR 只用桩，不联网；真机带 token 的端到端未验证）
 ```
 
