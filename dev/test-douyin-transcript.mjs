@@ -51,7 +51,7 @@ const resp = (status, body) => ({
  * - executeScript 按注入函数名路由（douyinInfo / douyinComments / douyinPlayAddr）
  */
 function loadHost(cfg = {}) {
-  const state = { fetchCalls: [], injectCalls: [], sleeps: [], notes: [], tabsRemoved: [] };
+  const state = { fetchCalls: [], injectCalls: [], sleeps: [], notes: [], logs: [], tabsRemoved: [] };
   const clock = cfg.clock || { t: 0 };
   const tab = { id: 7, status: 'complete', url: 'https://www.douyin.com/video/' + ID };
   const tabsStub = cfg.tabs || {
@@ -104,7 +104,11 @@ function loadHost(cfg = {}) {
     }),
     sleep: (ms) => { state.sleeps.push(ms); return Promise.resolve(); },
     now: typeof cfg.now === 'function' ? cfg.now : () => clock.t,
-    saveNote: cfg.saveNote || ((text, name) => state.notes.push({ text, name })),
+    // 只新增收集器，既有用例默认行为不变（saveNote 默认仍是 notes 收集器）
+    onLog: (ev) => { state.logs.push(ev); },
+    saveNote: cfg.saveNote === undefined
+      ? ((text, name) => state.notes.push({ text, name }))
+      : cfg.saveNote,
   });
   return { s, host, state, clock, tool: (n) => host.tools.find((x) => x.name === n) };
 }
@@ -123,9 +127,20 @@ async function runTool(env, name, input, ctx) {
 console.log('[0] 契约（工具注册 / schema 形状）');
 {
   const env = loadHost();
-  eq('DOUYIN 载入后工具数 21', env.host.tools.length, 21);
+  eq('DOUYIN 载入后工具数 22（21 + save_note）', env.host.tools.length, 22);
   const names = env.host.tools.filter((x) => /^douyin_/.test(x.name)).map((x) => x.name).sort();
   eq('抖音工具集', names, ['douyin_collection', 'douyin_info', 'douyin_note', 'douyin_transcript']);
+  // AC1/AC2：save_note 与抖音工具同一闸门；schema 形状锁定
+  ok('save_note 在工具名单内', env.host.tools.some((x) => x.name === 'save_note'));
+  const sn = (env.tool('save_note') || {}).input_schema || {};
+  eq('save_note required 恰为 [filename, content]', sn.required, ['filename', 'content']);
+  eq('save_note 三个属性都是 string',
+    [sn.properties.filename.type, sn.properties.content.type, sn.properties.folder.type],
+    ['string', 'string', 'string']);
+  eq('douyin_note 追加 embedImages=boolean',
+    (env.tool('douyin_note').input_schema.properties.embedImages || {}).type, 'boolean');
+  ok('douyin_info 不出现 embedImages（不改 DOUYIN_SCHEMA）',
+    !('embedImages' in (env.tool('douyin_info').input_schema.properties || {})));
   const t = env.tool('douyin_transcript');
   ok('douyin_transcript 已注册', !!t);
   const p = (t && t.input_schema && t.input_schema.properties) || {};
@@ -559,6 +574,201 @@ console.log('[11] douyin_info：auto 未配置给提醒 / auto 已配置给逐�
   const env4 = loadHost();
   ok('11.4 douyin_info schema 仍无 transcript 参数',
     !('transcript' in (env4.tool('douyin_info').input_schema.properties || {})));
+}
+
+/* ── [12] save_note：文件名清洗 / 体积 / 宿主不支持（AC1）────────────────────── */
+console.log('[12] save_note：正常保存 / 路径穿越 / 体积上限 / 无宿主回调');
+{
+  // std: STD-005 | OWASP ASVS 4.0.3 V5/V12 | basename + 非法字符 + `..`→`.` + 空名拒绝；不建目录
+  const env = loadHost();
+  const r = await runTool(env, 'save_note', { filename: '甲 - 学习笔记.md', content: '# 标题\n正文' });
+  ok('正常保存不抛错', r.ok === true, r.ok ? '' : r.msg);
+  eq('返回「已保存笔记：<name>」', r.out, '已保存笔记：甲 - 学习笔记.md');
+  eq('saveNote 收到 (content, 清洗后文件名)', env.state.notes[0], { text: '# 标题\n正文', name: '甲 - 学习笔记.md' });
+  eq('saveNote 只调用 1 次', env.state.notes.length, 1);
+
+  const envPath = loadHost();
+  const rPath = await runTool(envPath, 'save_note', { filename: '../../etc/passwd.md', content: 'x' });
+  ok('路径穿越被削成 basename', rPath.ok === true && envPath.state.notes[0].name === 'passwd.md',
+    envPath.state.notes[0] && envPath.state.notes[0].name);
+  const envWin = loadHost();
+  await runTool(envWin, 'save_note', { filename: '..\\..\\evil.md', content: 'x' });
+  eq('反斜杠同样削成 basename', envWin.state.notes[0] && envWin.state.notes[0].name, 'evil.md');
+  const envDots = loadHost();
+  await runTool(envDots, 'save_note', { filename: 'a..b.md', content: 'x' });
+  eq('`..` → `.`', envDots.state.notes[0] && envDots.state.notes[0].name, 'a.b.md');
+  const envIllegal = loadHost();
+  await runTool(envIllegal, 'save_note', { filename: 'bad<>:"|?*name.md', content: 'x' });
+  eq('非法字符删除', envIllegal.state.notes[0] && envIllegal.state.notes[0].name, 'badname.md');
+  const envCtl = loadHost();
+  await runTool(envCtl, 'save_note', { filename: 'a\u0000\u001fb.md', content: 'x' });
+  eq('控制字符删除', envCtl.state.notes[0] && envCtl.state.notes[0].name, 'ab.md');
+  const envFolder = loadHost();
+  await runTool(envFolder, 'save_note', { filename: 'n.md', content: 'x', folder: '学习笔记/抖音' });
+  eq('folder 忽略（不进文件名、不建目录）', envFolder.state.notes[0] && envFolder.state.notes[0].name, 'n.md');
+
+  // 空内容允许（空笔记也落盘）；空文件名 / 全非法字符拒绝
+  const envEmpty = loadHost();
+  const rEmpty = await runTool(envEmpty, 'save_note', { filename: 'empty.md', content: '' });
+  ok('content 空串允许落盘', rEmpty.ok === true && envEmpty.state.notes[0].text === '', rEmpty.ok ? '' : rEmpty.msg);
+
+  const envNoName = loadHost();
+  const rNoName = await runTool(envNoName, 'save_note', { filename: '   ', content: 'x' });
+  ok('filename 空白 → 报错', rNoName.ok === false && rNoName.msg.indexOf('filename 不能为空') >= 0, rNoName.msg);
+  eq('filename 空白不落盘', envNoName.state.notes.length, 0);
+
+  const envJunk = loadHost();
+  const rJunk = await runTool(envJunk, 'save_note', { filename: '///', content: 'x' });
+  ok('清洗后为空 → 文件名不合法', rJunk.ok === false && rJunk.msg.indexOf('文件名不合法') >= 0, rJunk.msg);
+  eq('清洗后为空不落盘', envJunk.state.notes.length, 0);
+
+  const envBadContent = loadHost();
+  const rBadContent = await runTool(envBadContent, 'save_note', { filename: 'x.md', content: 123 });
+  ok('content 非字符串 → 报错', rBadContent.ok === false && rBadContent.msg.indexOf('content 必须是字符串') >= 0, rBadContent.msg);
+  const envBadName = loadHost();
+  const rBadName = await runTool(envBadName, 'save_note', { filename: 42, content: 'x' });
+  ok('filename 非字符串 → 报错', rBadName.ok === false && rBadName.msg.indexOf('filename 不能为空') >= 0, rBadName.msg);
+
+  // 体积：UTF-8 字节（不是字符数）
+  const LIMIT = 5 * 1024 * 1024;
+  const envExact = loadHost();
+  const rExact = await runTool(envExact, 'save_note', { filename: 'limit.md', content: 'a'.repeat(LIMIT) });
+  ok('ASCII 恰好 5MB → 允许', rExact.ok === true, rExact.ok ? '' : rExact.msg);
+  const envOver = loadHost();
+  const rOver = await runTool(envOver, 'save_note', { filename: 'over.md', content: 'a'.repeat(LIMIT + 1) });
+  ok('ASCII 5MB+1 → 笔记内容过大', rOver.ok === false && rOver.msg.indexOf('笔记内容过大') >= 0, rOver.msg);
+  eq('超限不落盘', envOver.state.notes.length, 0);
+  const HAN_OK = Math.floor(LIMIT / 3); // 1747626 × 3 = 5242878 字节，仍在限内
+  const envHanOk = loadHost();
+  const rHanOk = await runTool(envHanOk, 'save_note', { filename: 'han.md', content: '汉'.repeat(HAN_OK) });
+  ok('汉字按 3 字节计：限内通过', rHanOk.ok === true, rHanOk.ok ? '' : rHanOk.msg);
+  const envHanOver = loadHost();
+  const rHanOver = await runTool(envHanOver, 'save_note', { filename: 'han2.md', content: '汉'.repeat(HAN_OK + 1) });
+  ok('汉字按 3 字节计：多 1 字越限', rHanOver.ok === false && rHanOver.msg.indexOf('笔记内容过大') >= 0, rHanOver.msg);
+
+  // 宿主无 saveNote：返回字符串、不抛错、不落盘
+  const envNull = loadHost({ saveNote: null });
+  const rNull = await runTool(envNull, 'save_note', { filename: 'n.md', content: '预览内容' });
+  ok('无 saveNote 不抛错', rNull.ok === true, rNull.ok ? '' : rNull.msg);
+  ok('无 saveNote 返回「宿主不支持保存」', typeof rNull.out === 'string' && rNull.out.indexOf('宿主不支持保存') >= 0, String(rNull.out).slice(0, 40));
+  ok('无 saveNote 返回内容预览', typeof rNull.out === 'string' && rNull.out.indexOf('预览内容') >= 0);
+  eq('无 saveNote 不落盘', envNull.state.notes.length, 0);
+}
+
+/* ── [13] douyin_note.embedImages：取图 / base64 / 4MB / 非图片 / 失败（AC3 / AC4）── */
+console.log('[13] douyin_note.embedImages：内嵌成功 / 超限跳过 / 非图片丢弃 / 取回失败 / 默认关');
+{
+  const IMG1 = 'https://p3-sign.douyinpic.com/a.jpg';
+  const IMG2 = 'https://p3-sign.douyinpic.com/b.jpg';
+  const COVER = 'https://p3-sign.douyinpic.com/c.jpg';
+  const injectWith = (imgs, cover) => (req) => {
+    if (req.func && req.func.name === 'douyinInfo') {
+      return {
+        ok: true,
+        source: 'pathname',
+        raw: {
+          aweme_id: ID, desc: '带图作品',
+          images: imgs.map((u) => ({ url_list: [u] })),
+          cover: { url_list: [cover] },
+          author: { nickname: '作者' }, statistics: {},
+        },
+        pageIdentity: { awemeId: ID, source: 'pathname' },
+      };
+    }
+    if (req.func && req.func.name === 'douyinComments') {
+      return { ok: true, comments: [], atBottom: true, hasArea: false, modal: false, login: false };
+    }
+    return { ok: true, playAddr: PLAY, source: 'dom' };
+  };
+  const imgResp = (type, bytes) => ({
+    ok: true,
+    status: 200,
+    headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? type : null) },
+    arrayBuffer: async () => bytes,
+  });
+  const small = new Uint8Array([1, 2, 3]);
+
+  // 13.1 成功：封面 + 2 张图全部内嵌
+  const envA = loadHost({ inject: injectWith([IMG1, IMG2], COVER), fetchImpl: () => imgResp('image/jpeg', small) });
+  const rA = await runTool(envA, 'douyin_note', { url: ID, transcript: false, embedImages: true });
+  ok('13.1 不抛错', rA.ok === true, rA.ok ? '' : rA.msg);
+  const mdA = (envA.state.notes[0] && envA.state.notes[0].text) || '';
+  // 有图集时 `## 图片` 只渲染图集（封面不占行），所以正文里是 2 条 data URI；封面也内嵌了（摘要 3 张）
+  eq('13.1 图集两行都是 data URI', (mdA.match(/data:image\/jpeg;base64,/g) || []).length, 2);
+  ok('13.1 原 URL 不再以 image 行出现',
+    !mdA.includes(`![图片 1](${IMG1})`) && !mdA.includes(`![图片 2](${IMG2})`) && !mdA.includes(`![封面](${COVER})`));
+  eq('13.1 串行顺序 = 封面 → 图集', envA.state.fetchCalls.map((c) => c.u), [COVER, IMG1, IMG2]);
+  ok('13.1 取图 credentials=omit', envA.state.fetchCalls.every((c) => c.i.credentials === 'omit'));
+  ok('13.1 摘要含内嵌计数', typeof rA.out === 'string' && rA.out.indexOf('图片内嵌：3 张 · 跳过 0 · 非图片 0') >= 0, String(rA.out).split('\n')[1]);
+  eq('13.1 仍只落盘 1 次', envA.state.notes.length, 1);
+
+  // 13.2 超 4MB：第一张图跳过，剩余不再请求
+  const big = new Uint8Array(3 * 1024 * 1024); // base64 = 4MB，加封面后必超
+  const envB = loadHost({
+    inject: injectWith([IMG1, IMG2], COVER),
+    fetchImpl: (u) => imgResp('image/jpeg', u === IMG1 ? big : small),
+  });
+  const rB = await runTool(envB, 'douyin_note', { url: ID, transcript: false, embedImages: true });
+  ok('13.2 不抛错（超限不阻断）', rB.ok === true, rB.ok ? '' : rB.msg);
+  const mdB = (envB.state.notes[0] && envB.state.notes[0].text) || '';
+  ok('13.2 超限注记逐字符', mdB.includes(`（图片过大未内嵌：${IMG1}）`), '注记');
+  ok('13.2 超限图无 image 行', !mdB.includes(`![图片 1](${IMG1})`) && !mdB.includes(`![图片 1](<`));
+  ok('13.2 预算满后剩余图也写注记（不再请求）', mdB.includes(`（图片过大未内嵌：${IMG2}）`) && envB.state.fetchCalls.length === 2,
+    'fetch=' + envB.state.fetchCalls.length);
+  eq('13.2 仍落盘 1 次', envB.state.notes.length, 1);
+
+  // 13.3 非图片类型：丢弃 + 保留 URL + 只记 debug + 摘要计数
+  const envC = loadHost({
+    inject: injectWith([IMG1], COVER),
+    fetchImpl: (u) => imgResp(u === IMG1 ? 'text/html; charset=utf-8' : 'image/png', small),
+  });
+  const rC = await runTool(envC, 'douyin_note', { url: ID, transcript: false, embedImages: true });
+  const mdC = (envC.state.notes[0] && envC.state.notes[0].text) || '';
+  ok('13.3 非图片：正文无 data URI（封面不占行）', (mdC.match(/data:image\//g) || []).length === 0,
+    'data=' + (mdC.match(/data:image\//g) || []).length);
+  ok('13.3 非图片：原 URL 保留为 image 行', mdC.includes(`![图片 1](${IMG1})`));
+  ok('13.3 非图片：不写注记', !mdC.includes('内嵌失败') && !mdC.includes('图片过大未内嵌'));
+  ok('13.3 非图片：onLog 记 debug',
+    envC.state.logs.some((e) => e && e.level === 'debug' && String(e.text).indexOf('非图片类型') >= 0),
+    JSON.stringify(envC.state.logs.map((e) => e && e.text)));
+  ok('13.3 摘要含「非图片 1」', typeof rC.out === 'string' && rC.out.indexOf('非图片 1') >= 0);
+
+  // 13.4 取回失败：HTTP 500 → URL + 注记
+  const envD = loadHost({
+    inject: injectWith([IMG1], COVER),
+    fetchImpl: (u) => (u === IMG1
+      ? { ok: false, status: 500, headers: { get: () => null }, arrayBuffer: async () => small }
+      : imgResp('image/png', small)),
+  });
+  const rD = await runTool(envD, 'douyin_note', { url: ID, transcript: false, embedImages: true });
+  ok('13.4 不抛错（失败不阻断）', rD.ok === true, rD.ok ? '' : rD.msg);
+  const mdD = (envD.state.notes[0] && envD.state.notes[0].text) || '';
+  ok('13.4 失败：URL 保留 + 下一行注记', mdD.includes(`![图片 1](${IMG1})\n（内嵌失败：HTTP 500）`), '注记行');
+
+  // 13.5 fetch 抛异常 → 可归因注记（截断）
+  const envE = loadHost({
+    inject: injectWith([IMG1], COVER),
+    fetchImpl: (u) => {
+      if (u === IMG1) throw new Error('boom-network');
+      return imgResp('image/png', small);
+    },
+  });
+  const rE = await runTool(envE, 'douyin_note', { url: ID, transcript: false, embedImages: true });
+  const mdE2 = (envE.state.notes[0] && envE.state.notes[0].text) || '';
+  ok('13.5 异常：URL + 「内嵌失败：」', rE.ok === true && mdE2.includes(`![图片 1](${IMG1})\n（内嵌失败：boom-network）`));
+
+  // 13.6 默认关：零图片请求、输出与旧版一致
+  const envF = loadHost({ inject: injectWith([IMG1], COVER), fetchImpl: () => imgResp('image/jpeg', small) });
+  const rF = await runTool(envF, 'douyin_note', { url: ID, transcript: false });
+  eq('13.6 默认关：零 fetch', envF.state.fetchCalls.length, 0);
+  const mdF = (envF.state.notes[0] && envF.state.notes[0].text) || '';
+  ok('13.6 默认关：仍写 URL 行、无 data:', mdF.includes(`![图片 1](${IMG1})`) && !mdF.includes('data:'));
+  ok('13.6 默认关：摘要不出现内嵌行', typeof rF.out === 'string' && rF.out.indexOf('图片内嵌') < 0);
+  const envG = loadHost({ inject: injectWith([IMG1], COVER), fetchImpl: () => imgResp('image/jpeg', small) });
+  await runTool(envG, 'douyin_note', { url: ID, transcript: false, embedImages: false });
+  eq('13.6 embedImages:false 同样零 fetch', envG.state.fetchCalls.length, 0);
+  const mdG = (envG.state.notes[0] && envG.state.notes[0].text) || '';
+  ok('13.6 默认关与 false 输出逐字节一致', mdF === mdG);
 }
 
 console.log('');

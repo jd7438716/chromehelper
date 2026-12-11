@@ -425,6 +425,7 @@ console.log('\n[4d] 悬停 / 鼠标手势 / 键盘 / 选区');
     !!byName('video_transcript') && !!byName('video_note')
     && byName('video_transcript').input_schema.required.includes('url')
     && byName('video_note').input_schema.required.includes('url'));
+  ok('不加载 lib/douyin.js 时没有 save_note（条件注册）', !host.tools.some((t) => t.name === 'save_note'));
 
   state.calls.length = 0;
   const hov = String(await byName('browser_hover').run({ id: 'e12_1_1' }));

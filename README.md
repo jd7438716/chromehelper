@@ -54,9 +54,10 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | **跨域 iframe** | 逐帧扫描主 frame 与所有子 frame（含跨域、含嵌套两级以上）；点的时候按 id→frame 路由到元素所在的 frame |
 | **联网** | `web_search` / `read_url` 调 DeepSeek REST 搜索与抓取 |
 | **视频转笔记** | YouTube **有字幕**的视频 → Obsidian 风格 `.md`（frontmatter + 逐段时间戳链接）；字幕走页面注入取（扩展 origin 发 player 请求会被 YouTube 403），无字幕的视频明确报错、不编造 |
-| **抖音转笔记** | 单个抖音作品的文案 / 话题 / 数据 / 图文作品图片链接 / 封面 / 公开评论 → Obsidian 风格 `.md`；笔记带 `cover` 与 `image_count`、正文 `## 图片`（`![图片 N](url)` / `![封面](url)` / `（页面未提供图片）`）；**只写图片 URL，不下载、不做 OCR**，只接受抖音 CDN 域名、外域丢弃；评论默认 30 条（可到 50）、每条含作者/正文/点赞/时间；只读、一次一个视频、不传 cookie、不批量遍历主页；**身份校验失败会报错，不会交付别的作品**；作者排除站点导航（`/user/self` 的「我的」）、统计来自页面 DOM（限域在作品信息区/动作栏，逐项判定，解析不到写「未取到」而不是 0）、标题为去话题短标题（≤60，完整原文仍在正文；整条文案只有话题时回落原文、可能保留 `#`）、评论只保留正文（嵌套回复标 `isReply`，普通评论的 `@提及` 不当页面前缀删掉） |
+| **抖音转笔记** | 单个抖音作品的文案 / 话题 / 数据 / 图文作品图片链接 / 封面 / 公开评论 → Obsidian 风格 `.md`；笔记带 `cover` 与 `image_count`、正文 `## 图片`（`![图片 N](url)` / `![封面](url)` / `（页面未提供图片）`）；**只写图片 URL，不下载、不做 OCR**，只接受抖音 CDN 域名、外域丢弃（`embedImages:true` 时才本地转 base64 内嵌，见下）；评论默认 30 条（可到 50）、每条含作者/正文/点赞/时间；只读、一次一个视频、不传 cookie、不批量遍历主页；**身份校验失败会报错，不会交付别的作品**；作者排除站点导航（`/user/self` 的「我的」）、统计来自页面 DOM（限域在作品信息区/动作栏，逐项判定，解析不到写「未取到」而不是 0）、标题为去话题短标题（≤60，完整原文仍在正文；整条文案只有话题时回落原文、可能保留 `#`）、评论只保留正文（嵌套回复标 `isReply`，普通评论的 `@提及` 不当页面前缀删掉） |
 | **抖音收藏夹 / 合集批量** | 收藏夹 / 合集 / 主页作品列表页 → **一个**合集 Markdown（目录 + 未完成小节）；默认不限量（`limit` 0 / 省略 = 不限，上限 500），按作品 id 全局去重（跨收藏夹/跨合集/跨次），串行 + 间隔 ≥1.5s，单条失败不中断，连续 3 条或风控/登录即停；进度与去重索引本地保存、可断点续跑（`reset` 清进度 / `forgetSeen` 清去重索引）；只读、会滚动列表加载更多 |
 | **抖音逐字稿** | `douyin_transcript`：浏览器把播放直链发给你配置的抖音助手后端转写，2s 轮询返回带 `[mm:ss]` 的分段文本（约 30 秒 / 4 分钟视频）；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**（未传：设置里配了 token 就自动带；没配就不请求后端、笔记照常产出并提醒「未配置抖音助手后端」），`false` 强制关、`true` 强制开；后端地址默认 `https://douyin-helper.xiaozhai.dev`，需要先在 ⚙ 填 token，未配置/401/429/5xx/超时/没拿到播放地址/0 段全部中文可归因，失败时文案笔记照常产出 |
+| **抖音学习版笔记** | 取逐字稿（`douyin_note({transcript:true})`）→ 按七段骨架（一句话结论 / 概念卡 / 操作步骤 / 原理与公式 / 易错点 / 自测题 / 时间锚点索引）**重构** → `save_note({filename, content})` 落盘；skill 明写两条禁令：不贴逐字稿原文、不编造视频没讲的步骤。图片可选 base64 内嵌（`douyin_note({embedImages:true})`，离线可看，4MB 上限） |
 | **长对话** | 超预算自动把老轮次压成工作记录，会话不会撑爆 |
 | **会话** | 历史对话可搜索（标题+正文）、导出 Markdown、双击改名；底部常驻累计 token（填了单价才估算费用） |
 | **消息级操作** | 每条消息可复制；用户消息可「编辑重发」（先确认）；出错时提示条上带「重试」 |
@@ -88,7 +89,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 
 | 模式 | 工具集 | 联网方式 | 费用 |
 |---|---|---|---|
-| **Agent** | 15 个浏览器工具 + 视频字幕（`video_transcript` / `video_note`）+ 抖音（`douyin_info` / `douyin_note` / `douyin_collection` / `douyin_transcript`）+ `web_search` / `read_url` / `load_skill` | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
+| **Agent** | 15 个浏览器工具 + 视频字幕（`video_transcript` / `video_note`）+ 抖音（`douyin_info` / `douyin_note` / `douyin_collection` / `douyin_transcript` / `save_note`）+ `web_search` / `read_url` / `load_skill` | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
 | **Chat** | 只有服务端工具 `deepseek_web_search` / `deepseek_read_url` | 模型在服务端搜索 | **免服务费**，只算 token |
 
 两种模式**硬隔离，不能混用**。这是实测结论，和文档里"可以混用"不一致：Chat Completions 里混装服务端搜索 + 自定义工具会**静默丢弃**服务端搜索；Anthropic 端点上虽然返回 200，但一旦本轮触发深度搜索，模型视野被子搜索工具占据、自定义工具被遮蔽。
@@ -136,7 +137,8 @@ docs/                         开发环境说明、交接文档
 | `video_transcript` | YouTube 字幕（带时间戳，`offset`/`limit` 翻页）；**只支持有字幕的视频**，不下载不转写 |
 | `video_note` | 把字幕整理成 Obsidian 风格 `.md`（frontmatter + 逐段时间戳链接 + 描述）并下载 |
 | `douyin_info` | 读单个抖音作品的文案/话题/数据/图文图片链接/公开评论/逐字稿（运行期三态，默认 auto）；只读、不落盘；身份以页面自证（canonical/og:url/路径）为准，对不上就报错 |
-| `douyin_note` | 把抖音作品整理成 Obsidian 风格 `.md`（frontmatter + 文案/话题/数据/评论 + 可选 `## 逐字稿`）并下载；`transcript` 三态：未传 = 自动（配了 token 就转写，没配就提醒）、`false` = 关、`true` = 开；身份校验失败不落盘 |
+| `douyin_note` | 把抖音作品整理成 Obsidian 风格 `.md`（frontmatter + 文案/话题/数据/评论 + 可选 `## 逐字稿`）并下载；`transcript` 三态：未传 = 自动（配了 token 就转写，没配就提醒）、`false` = 关、`true` = 开；`embedImages` 默认 `false`，`true` 时把封面/图集内嵌为 data URI（4MB 上限，超限跳过并注明、非图片类型丢弃、失败保留 URL）；身份校验失败不落盘 |
+| `save_note` | 把助手生成的 Markdown（如学习笔记）保存为文件；`filename` 会清洗（取最后一段、去路径/非法字符、禁止 `..`），`content` UTF-8 上限 5MB；无宿主回调时返回「宿主不支持保存」 |
 | `douyin_collection` | 收藏夹 / 合集 / 作品列表页批量 → 一个合集 `.md`；默认不限量（`limit` 0/省略 = 不限，上限 500）、按作品 id 全局去重、串行间隔 ≥1.5s、单条失败进「未完成」、可断点续跑（`reset` / `forgetSeen`）；只读 |
 | `douyin_transcript` | 抖音视频逐字稿（`[mm:ss]` 分段）；浏览器上送播放直链给你配置的后端（默认 `https://douyin-helper.xiaozhai.dev`），2s 轮询、`maxWaitSec` 默认 180（30–600）；需要先配后端 token；不做本地转写 |
 | `web_search` / `read_url` | REST 搜索 / 抓取（结果含 `authority`、`rerank_score`） |
@@ -210,12 +212,12 @@ node dev/test-compact.mjs    # 上下文压缩切点与摘要请求（19 项）
 node dev/test-skills.mjs     # Skill 解析 / 合并 / 索引（27 项）
 node dev/test-sessions.mjs   # 会话导出 / 搜索 / 用量与费用估算（31 项）
 node dev/test-agent.mjs      # agent 循环：工具配对、审批、异常、步数上限（51 项）
-node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区（79 项）
+node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区（80 项）
 node dev/test-video.mjs      # YouTube 字幕：URL 识别 / XML 解析 / 语言选择 / 笔记组装（105 项）
-node dev/test-douyin.mjs     # 抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段（含清洗）/ 统计「未取到」/ 文案清洗 / 页面话题承接 / 计数解析·短标题 / 逐字稿三态纯函数（294 项）
+node dev/test-douyin.mjs     # 抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段（含清洗）/ 统计「未取到」/ 文案清洗 / 页面话题承接 / 计数解析·短标题 / 逐字稿三态纯函数 / 图片内嵌（MIME·base64·data URI·渲染矩阵）（341 项）
 node dev/test-douyin-page.mjs # 抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 可见 DOM 富提取 / 作者排除 self / 统计 DOM 解析 / 封面白名单（含 og:image）/ 回复 isReply / 评论默认 30（151 项）
 node dev/test-douyin-collection.mjs # 抖音收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成（242 项）
-node dev/test-douyin-transcript.mjs # 抖音逐字稿：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消（151 项）
+node dev/test-douyin-transcript.mjs # 抖音逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与体积 / 图片内嵌与 4MB 预算（207 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 ```
 

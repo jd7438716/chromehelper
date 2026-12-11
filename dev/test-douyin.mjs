@@ -657,5 +657,99 @@ console.log('\n[15] 评论清洗 cleanCommentText + normalizeComments（AC5 只�
   eq('时间紧邻单个 UI 词 → timeText', D.normalizeComments([{ author: '甲', text: '正文3天前·江苏分享' }])[0].timeText, '3天前·江苏');
 }
 
+console.log('\n[16] 图片内嵌纯函数：MIME 白名单 / base64 / data URI / 注记 / buildNote 渲染矩阵（AC3 / AC4）');
+{
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | content-type 严格白名单（jpeg/png/webp/gif），去参数后小写匹配
+  eq('imageMime image/jpeg', D.imageMime('image/jpeg'), 'image/jpeg');
+  eq('imageMime 带参数', D.imageMime('image/jpeg; charset=binary'), 'image/jpeg');
+  eq('imageMime 大写+空白', D.imageMime('  IMAGE/PNG  '), 'image/png');
+  eq('imageMime image/webp', D.imageMime('image/webp'), 'image/webp');
+  eq('imageMime image/gif', D.imageMime('image/gif'), 'image/gif');
+  eq('imageMime 拒绝 image/svg+xml', D.imageMime('image/svg+xml'), '');
+  eq('imageMime 拒绝 image/bmp', D.imageMime('image/bmp'), '');
+  eq('imageMime 拒绝 application/octet-stream', D.imageMime('application/octet-stream'), '');
+  eq('imageMime 拒绝 text/html', D.imageMime('text/html'), '');
+  eq('imageMime 空值 → 空串', D.imageMime(''), '');
+  eq('imageMime null → 空串', D.imageMime(null), '');
+  eq('EMBED_MAX_BYTES = 4MB', D.EMBED_MAX_BYTES, 4 * 1024 * 1024);
+
+  // std: STD-006 | OWASP Top 10 2021 A03/A08 | 手写 base64：不依赖 btoa/Buffer/TextEncoder，输出只在字母表 + '='
+  eq('base64 空串 → 空', D.base64Encode(''), '');
+  eq('base64 a', D.base64Encode('a'), 'YQ==');
+  eq('base64 ab', D.base64Encode('ab'), 'YWI=');
+  eq('base64 abc', D.base64Encode('abc'), 'YWJj');
+  eq('base64 已知向量 Man → TWFu', D.base64Encode('Man'), 'TWFu');
+  eq('base64 字节数组 [0,255]', D.base64Encode([0, 255]), 'AP8=');
+  eq('base64 Uint8Array', D.base64Encode(new Uint8Array([0x4d, 0x61, 0x6e])), 'TWFu');
+  eq('base64 ArrayBuffer', D.base64Encode(new Uint8Array([1, 2, 3]).buffer), 'AQID');
+  eq('base64 null → 空', D.base64Encode(null), '');
+  ok('base64 输出只含字母表与 = / 长度 4 的倍数',
+    (() => { const s = D.base64Encode(new Uint8Array(1000).fill(200)); return /^[A-Za-z0-9+/]*={0,2}$/.test(s) && s.length % 4 === 0; })());
+
+  // std: STD-011 | CommonMark 0.30 + GFM | data URI 只由白名单 MIME + base64 组成
+  eq('toDataUri jpeg', D.toDataUri('image/jpeg', 'Man'), 'data:image/jpeg;base64,TWFu');
+  eq('toDataUri 带参数（取主类型）', D.toDataUri('image/png; charset=x', 'abc'), 'data:image/png;base64,YWJj');
+  eq('toDataUri 非白名单 → 空', D.toDataUri('image/svg+xml', 'M'), '');
+  eq('toDataUri 空内容 → 空', D.toDataUri('image/gif', ''), '');
+
+  // std: STD-046 | 项目既有约定（中文单源）| 注记文案逐字符锁定
+  const ANN_URL = 'https://p3-sign.douyinpic.com/a.jpg';
+  eq('注记 oversize 逐字符', D.embedAnnotation('oversize', ANN_URL), '（图片过大未内嵌：https://p3-sign.douyinpic.com/a.jpg）');
+  eq('注记 fail 逐字符', D.embedAnnotation('fail', ANN_URL, 'HTTP 500'), '（内嵌失败：HTTP 500）');
+  eq('注记未知 kind → 空串', D.embedAnnotation('nope', ANN_URL), '');
+
+  const IMG1 = 'https://p3-sign.douyinpic.com/a.jpg';
+  const IMG2 = 'https://p3-sign.douyinpic.com/b.jpg';
+  const COVER = 'https://p3-sign.douyinpic.com/c.jpg';
+  const D1 = 'data:image/jpeg;base64,AAA';
+  const D2 = 'data:image/jpeg;base64,BBB';
+  const infoImg = D.normalizeInfo({ aweme_id: ID, desc: '图集', images: [{ url_list: [IMG1, IMG2] }], cover: { url_list: [COVER] } });
+  const infoCover = D.normalizeInfo({ aweme_id: ID2, desc: '视频', cover: { url_list: [COVER] } });
+  const opts = (embed) => ({ url: `https://www.douyin.com/video/${ID}`, fetchedAt: '2026-12-11', embed });
+
+  // 矩阵 1：图集内嵌成功 → data URI 行，原 URL 不再作为 image 目标
+  const mEmbed = D.buildNote(infoImg, [], opts({ data: { [IMG1]: D1, [IMG2]: D2 }, skip: {}, fail: {} }));
+  ok('图集内嵌：图片 1 用 data URI', mEmbed.includes(`![图片 1](<${D1}>)`), '图片 1');
+  ok('图集内嵌：图片 2 用 data URI', mEmbed.includes(`![图片 2](<${D2}>)`));
+  ok('图集内嵌：原 URL 不再以 image 行出现', !mEmbed.includes(`![图片 1](${IMG1})`) && !mEmbed.includes(`![图片 2](${IMG2})`));
+  ok('图集内嵌：仍有 ## 图片 小节', mEmbed.includes('## 图片'));
+
+  // 矩阵 2：仅封面内嵌成功
+  const mCover = D.buildNote(infoCover, [], opts({ data: { [COVER]: D1 }, skip: {}, fail: {} }));
+  ok('仅封面内嵌：![封面](<data URI>)', mCover.includes(`![封面](<${D1}>)`), '封面');
+  ok('仅封面内嵌：原封面 URL 不再作为 image 目标', !mCover.includes(`![封面](${COVER})`));
+
+  // 矩阵 3：超 4MB → 只写注记，不写 image 行
+  const mSkip = D.buildNote(infoImg, [], opts({ data: { [IMG1]: D1 }, skip: { [IMG2]: '超出 4MB 总上限' }, fail: {} }));
+  ok('超限：注记逐字符', mSkip.includes(`（图片过大未内嵌：${IMG2}）`), '注记');
+  ok('超限：无该图 image 行', !mSkip.includes(`![图片 2](${IMG2})`) && !mSkip.includes(`![图片 2](<`));
+  ok('超限：另一张仍内嵌', mSkip.includes(`![图片 1](<${D1}>)`));
+  const mSkipCover = D.buildNote(infoCover, [], opts({ data: {}, skip: { [COVER]: '超出 4MB 总上限' }, fail: {} }));
+  ok('超限（仅封面）：注记 + 无 image 行',
+    mSkipCover.includes(`（图片过大未内嵌：${COVER}）`) && !mSkipCover.includes(`![封面](${COVER})`));
+
+  // 矩阵 4：取回失败 → 保留 URL 行 + 下一行注记
+  const mFail = D.buildNote(infoImg, [], opts({ data: { [IMG1]: D1 }, skip: {}, fail: { [IMG2]: 'HTTP 500' } }));
+  ok('失败：原 URL 保留', mFail.includes(`![图片 2](${IMG2})`));
+  ok('失败：下一行写注记', mFail.includes(`![图片 2](${IMG2})\n（内嵌失败：HTTP 500）`), '注记行');
+  const mFailCover = D.buildNote(infoCover, [], opts({ data: {}, skip: {}, fail: { [COVER]: 'fetch timeout' } }));
+  ok('失败（仅封面）：URL + 注记',
+    mFailCover.includes(`![封面](${COVER})\n（内嵌失败：fetch timeout）`));
+
+  // 矩阵 5：非图片类型未进任何表 → 与未内嵌完全一致
+  const mPlain = D.buildNote(infoImg, [], opts({ data: {}, skip: {}, fail: {} }));
+  ok('非图片未进表：URL 行原样', mPlain.includes(`![图片 1](${IMG1})`) && !mPlain.includes('data:'));
+  ok('非图片未进表：不写任何注记', !mPlain.includes('内嵌失败') && !mPlain.includes('图片过大未内嵌'));
+
+  // 矩阵 6：不传 embed 与空 embed 逐字节一致（默认关不回归）
+  const mOld = D.buildNote(infoImg, [], { url: `https://www.douyin.com/video/${ID}`, fetchedAt: '2026-12-11' });
+  ok('不传 embed 与空 embed 输出逐字节一致', mOld === mPlain);
+  ok('不传 embed：无 data URI / 无注记', !mOld.includes('data:') && !mOld.includes('内嵌失败'));
+
+  // 矩阵 7：无图无封面仍写「（页面未提供图片）」（传了 embed 也不变）
+  const mNone = D.buildNote(D.normalizeInfo({ aweme_id: ID, desc: 'x' }), [], opts({ data: {}, skip: {}, fail: {} }));
+  ok('无图无封面：文案不变', mNone.includes('（页面未提供图片）'));
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);
