@@ -10,7 +10,7 @@
 
 ## 接手先看这 5 行
 
-- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：1583 单测（含笔记库 91、命令面板 62） / 57 页面断言 / 33+17+27+40 四套 E2E
+- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：1863 单测（含笔记库 91、命令面板 62、B 站 279） / 57 页面断言 / 33+17+27+40 四套 E2E
 - 想改东西：先读 **第 4 节铁律**（6 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
 - 改完验证：`第 6 节` 四套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
 - 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
@@ -38,9 +38,9 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（纯逻辑十三套，全部应绿：19 + 27 + 31 + 51 + 80 + 62 + 105 + 341 + 151 + 242 + 207 + 176 + 91 = 1583）
+# 4. 验证没坏（纯逻辑十四套，全部应绿：19 + 28 + 31 + 51 + 80 + 62 + 105 + 341 + 151 + 242 + 207 + 176 + 91 + 279 = 1863）
 node dev/test-compact.mjs    # 19
-node dev/test-skills.mjs     # 27（新增 douyin-to-markdown 多一条解析断言）
+node dev/test-skills.mjs     # 28（新增 bilibili-to-markdown 多一条解析断言）
 node dev/test-sessions.mjs   # 31
 node dev/test-agent.mjs      # 51
 node dev/test-host.mjs       # 80（抖音工具条件注册：不加载 douyin.js 时仍是 17 条且无 save_note）
@@ -52,6 +52,7 @@ node dev/test-douyin-collection.mjs # 242（收藏夹/合集批量：链接归�
 node dev/test-douyin-transcript.mjs # 207（逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败分支 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与 5MB 体积 / 图片内嵌与 4MB 预算）
 node dev/test-douyin-ocr.mjs # 176（画面 OCR：契约（三态 description + 合集默认关）/ 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done / 固定 180s 超时 / 截图白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / token 合规）
 node dev/test-notes.mjs     # 91（笔记库：纯函数 / 存储层（内存适配器）/ 宿主自动入库与 note_list·note_get·note_delete）
+node dev/test-bilibili.mjs  # 279（B 站：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级 / 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / skill 文档）
 ```
 
 真浏览器端到端见第 6 节（需要额外起 Edge 实例）。
@@ -65,10 +66,12 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   ├─ lib/host-chrome.js   浏览器工具 + 站点规则 + 动作分级（makeHost / authorize / classify）
   ├─ lib/video.js         YouTube 字幕：URL 识别 / timedtext 解析 / 语言选择 / 笔记组装（纯函数，可单测）
   ├─ lib/douyin.js        抖音作品/评论/合集：输入解析 / 宽容归一 / 笔记与合集组装（纯函数，可单测）
+  ├─ lib/bilibili.js      B 站单作品：链接/BV 解析 / state 归一 / 身份判定 / 播放源白名单 / 评论清洗 / 笔记组装（纯函数，可单测）
   ├─ lib/page-fns.js      注入页面执行的函数（snapshotPage / elementMeta / clickElement /
   │                       doubleClickElement / typeIntoElement / dragElement / mouseGestureElement /
   │                       pressKeyOnElement / selectTextInElement / scrollPage /
-  │                       youtubePlayer / youtubeCaptionText / douyinInfo / douyinComments / douyinListIds）
+  │                       youtubePlayer / youtubeCaptionText / douyinInfo / douyinComments / douyinListIds /
+  │                       biliInfo / biliComments）
   │                       —— 必须自包含，见第 4 节铁律
   ├─ lib/agent.js         agent 循环（宿主无关，工具/审批/事件全注入）
   ├─ lib/deepseek.js      DeepSeek 客户端（Anthropic 端点流式 + REST 搜索/抓取）
@@ -123,7 +126,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   依次是 `lib/video.js` → `lib/douyin.js` → `lib/host-chrome.js`；顺序错了两个工具会静默消失
   （`dev/test-host.mjs` 锁的是"不加载即 17 条且无 `save_note`"，AC5 片段锁的是这个顺序）。
 - **通用 `save_note`**（本次新增）：把助手重构的 Markdown（如学习笔记）保存成本地文件。挂在**同一个 `if (DOUYIN)` 闸门**内
-  （不加载 `lib/douyin.js` → 17 条且没有 `save_note`；加载 → 23 条）。文件名只由 `sanitizeSaveFilename` 产出：
+  （不加载 `lib/douyin.js` → 17 条且没有 `save_note`；只加载 douyin → 23 条；侧栏真实形态 douyin + bilibili → 25 条）。文件名只由 `sanitizeSaveFilename` 产出：
   取最后一段 → 删控制字符与 `<>:"|?*` → `..`→`.` → 去首尾空白/点 → 空名拒绝（`../../etc/passwd.md` → `passwd.md`）；
   `content` 按 **UTF-8 字节**限 5 MB（手写 `utf8Bytes`，不依赖 TextEncoder）；`folder` 收下即忽略（浏览器下载不能建目录）。
   宿主没有 `saveNote` 回调时**返回**「宿主不支持保存」+ 前 200 字预览（不抛错）。
@@ -173,7 +176,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   `maxScroll` 0 / 缺省 = 不限（硬上限 200 轮），返回 `{ ok, ids, scanned, atEnd, noNewRounds, reason }`，
   停止顺序 = 达到上限 → 已到底 → 无法滚动 → 连续 5 轮无新增 → 轮次上限。
   新增代码**只调 `captureDouyin`**，不重复实现抓取 / 身份判定（I7）。
-  `douyin_collection` 与两个单作品工具一样**条件注册**（`lib/douyin.js` 先加载才出现 → 共 23 条工具，含 `douyin_transcript` / `douyin_ocr` 与 `save_note`）。
+  `douyin_collection` 与两个单作品工具一样**条件注册**（`lib/douyin.js` 先加载才出现 → 抖音侧共 23 条工具，含 `douyin_transcript` / `douyin_ocr` 与 `save_note`；再加载 `lib/bilibili.js` = 侧栏真实形态 25 条）。
 - **抖音逐字稿**（本次新增）：`douyin_transcript` 把播放直链发给**用户自建**的抖音助手后端做语音转写，
   2s 轮询有界返回带 `[mm:ss]` 的分段文本；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**
   （未传：配了 token 就转写，没配就不请求后端、笔记照常产出并提醒），`false` 强制关、`true` 强制开。
@@ -186,8 +189,23 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   默认 **40 帧 / 1s 间隔**（夹 1–80 / 0.5–5），轮询固定 **180s**；截图只接受与后端同源的 `/assets/` 路径，
   外域 / `//evil.com/...` / `..` / query·hash 整条丢弃并计入 `droppedScreenshots`；失败（404 未部署 / 401 / 429 / 5xx / 超时）
   一律中文可归因且**文案笔记照常落盘**；笔记最多列 20 张（超出写「另有 N 张未列出」）。测试 `dev/test-douyin-ocr.mjs` 176 项。
+- **B 站单作品**（本次新增）：`bili_info` 只读报告（标题 / UP主 / 时长 / 发布 / 统计 / 简介 / 公开评论；**零后端请求、不落盘**），
+  `bili_note` 落成 Obsidian 风格 `.md` 并入库（`awemeId` 传 `bvid`，同视频重复保存 = upsert）。
+  数据源是页面主世界的 `__INITIAL_STATE__.videoData`（注入 `biliInfo`，`world:'MAIN'`）与 `__playinfo__`；
+  评论走公开 DOM（`[class*="reply-item"]`，默认 20、上限 50），失败只给原因、不中断笔记。
+  **身份**：只认页面自证（`location.pathname` 的 `/video/BV…/` > `link[rel=canonical]`）；
+  `mismatch`（页面 BV ≠ 请求） / `unverified`（页面给不出 BV） / `no-such-page`（`?p=` 越界）一律**不落盘、不交付**。
+  **播放源**：`pickPlayAddr` 优先 `dash.audio[0]` / `dash.video[0]`，视频可退 `<video>` 的 `currentSrc||src`；
+  地址按主机名点分段后缀白名单（`bilivideo.com` / `bilivideo.cn` / `szbdyd.com` / `hdslb.com` / `akamaized.net` / `bilibili.com`，只认 https），
+  `blob:` / `data:` / 外域 → `blocked-domain`，绝不把任意地址发给用户后端。
+  **后端**（复用抖音助手同一地址 + token，`sidepanel.js` 不改）：`POST /v1/transcribe` body `{ media_url, referer:'https://www.bilibili.com/', lang:'zh' }`，
+  `POST /v1/ocr` body `{ media_url, referer, max_frames, interval_sec }`；202/200 + `jobId` 后 2s 轮询 `/v1/jobs/{id}`（转写上限按参数，
+  画面文字固定 180s）；401/403、429、5xx、网络、超时分别映射到 `transcript-*` / `ocr-*`，**token 只进 Authorization 头**。
+  **没有字幕接口**（`player/v2` 需 wbi 签名）：无字幕统一走后端 ASR，skill 里如实写明成本与原因。
+  工具**独立闸门**：只加载 `lib/bilibili.js` → 19 条；再加载 douyin → 25 条；都不加载 → 17 条（既有断言不变）。
+  测试 `dev/test-bilibili.mjs` 279 项。
 - **Chat 模式**：服务端联网搜索（`deepseek_web_search`，**免服务费**）
-- **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 5 个（含 `youtube-to-markdown` / `douyin-to-markdown`）
+- **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 6 个（含 `youtube-to-markdown` / `douyin-to-markdown` / `bilibili-to-markdown`）
 - **上下文压缩**：超 24k token 把旧轮次压成摘要注入 system
 - **会话**：导出 Markdown（单个/全部）、关键词搜索（标题+正文）、累计 token 与可选费用估算（0.7.0）
 - **消息级操作**（0.9.0）：每条消息可复制；用户消息可「编辑重发」（先确认，删掉其后内容并把文本放回输入框）；
@@ -520,11 +538,21 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
   合成事件触发不了；依赖 `setPointerCapture` 的库可能拖不动；跨 iframe 拖拽不支持；原生右键菜单、
   中键开新标签、原生滚轮滚动、Tab 移焦点、触摸手势（touchstart）都不在能力范围内
 
+### ✅ 已完成（2026-12-11，候选 0.9.5）· B 站单作品（bili_info / bili_note + skill bilibili-to-markdown）
+
+- **工具**：`bili_info`（元数据 / 简介 / 统计 / 评论，零后端请求、不落盘）、`bili_note`（Obsidian 风格 `.md` + 下载 + 入库）；
+  独立闸门（只加载 `lib/bilibili.js` → 19；+ douyin → 25；都不加载 → 17）。
+- **数据源**：`__INITIAL_STATE__.videoData` + `__playinfo__`（注入 `biliInfo`，`world:'MAIN'`）；评论走公开 DOM。
+- **身份**：pathname > canonical；`mismatch` / `unverified` / `no-such-page` 一律不落盘、不交付。
+- **后端**：复用抖音助手地址 + token；`media_url + referer` 发 `/v1/transcribe` 与 `/v1/ocr`，2s 有界轮询，失败中文可归因。
+- **没有字幕接口**：`player/v2` 需 wbi 签名，本版统一走后端 ASR；番剧 / 课程不支持；分 P 一次一 P。
+- **验证**：`dev/test-bilibili.mjs` 279 项；全量 14 套 1863 项 + `dev/build.mjs` 全绿。
+
 ### ⬜ 未完成（按价值排序；都不是"坏掉"，是还没做）
 
 1. **真实站点实测**（最该做）：超复杂 DOM、广告/支付 SDK 层层嵌套、需要登录态的站点 —— 测试页覆盖不到，
    只能真人上手。发现的问题按第 8 节约定给可验证判据、补成 fixture。
-2. **CI**：1583 单测 + 4 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
+2. **CI**：1863 单测 + 4 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
    E2E 需要 Edge + `DEEPSEEK_API_KEY`，要么只本地跑，要么自托管 runner。
 3. **标签页分组（tab groups）**：未做，需加 `tabGroups` 权限（属于新能力，不是修 bug）。
 4. **全局快捷键**：`manifest` 没有 `commands` 字段，现在只能点工具栏图标开侧栏。
@@ -582,6 +610,7 @@ node dev/test-douyin-collection.mjs # 242 项：收藏夹/合集批量（纯函�
 node dev/test-douyin-transcript.mjs # 207 项：逐字稿 + save_note + embedImages（未配置 / 错误映射 / 轮询 / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / auto 三态 / 地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与 5MB / 4MB 内嵌预算）
 node dev/test-douyin-ocr.mjs # 176 项：画面 OCR（契约（三态 + 合集默认关）/ 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done / 固定 180s 超时 / 截图白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / token 合规）
 node dev/test-notes.mjs     # 91 项：笔记库纯函数 / 存储层（内存适配器）/ 宿主自动入库与 note_list·note_get·note_delete
+node dev/test-bilibili.mjs  # 279 项：B 站（链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级 / 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / skill 文档）
 ```
 
 ### 6.2 页面能力（改 page-fns.js 必跑）
@@ -643,11 +672,11 @@ taskkill /PID <pid> /T /F
 ## 7. 当前状态快照
 
 ```
-commit      以 git log -1 为准（工作区：抖音逐字稿 douyin_transcript / douyin_note.transcript + 后端设置项 + 侧栏笔记库）
-version     0.9.4（未发布；manifest.json 本次不动。笔记库为向后兼容新增，**候选 0.9.5**，发版时统一 bump）
-dist/       27 个文件，约 501 KB（513506 字节；含 icons/ 四张图与 notes.js / notes-store.js）
-工具数      17（不加载 lib/douyin.js，dev/test-host.mjs 锁）/ 23（DOUYIN 载入后：+ douyin_info / douyin_note / douyin_collection / douyin_transcript / douyin_ocr / save_note）/ 26（再加载笔记库两库：+ note_list / note_get / note_delete）
-测试        19 + 27 + 31 + 51 + 80 + 62 + 105 + 341 + 151 + 242 + 207 + 176 + 91 = 1583 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
+commit      以 git log -1 为准（工作区：B 站单作品 bili_info / bili_note + skill bilibili-to-markdown；前序：抖音逐字稿 / 后端设置项 / 侧栏笔记库）
+version     0.9.4（未发布；manifest.json 本次不动。笔记库与 B 站链路为向后兼容新增，**候选 0.9.5**，发版时统一 bump）
+dist/       29 个文件，约 647 KB（662773 字节；含 icons/ 四张图、notes.js / notes-store.js、bilibili.js）
+工具数      17（不加载 lib/douyin.js / lib/bilibili.js，dev/test-host.mjs 锁）/ 19（只加载 bilibili：+ bili_info / bili_note）/ 23（DOUYIN 载入后：+ douyin_info / douyin_note / douyin_collection / douyin_transcript / douyin_ocr / save_note）/ 25（侧栏真实形态：douyin + bilibili）/ 28（再加载笔记库两库：+ note_list / note_get / note_delete）
+测试        19 + 28 + 31 + 51 + 80 + 62 + 105 + 341 + 151 + 242 + 207 + 176 + 91 + 279 = 1863 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
             （逐字稿与画面 OCR 只用桩，不联网；真机带 token 的端到端未验证）
 ```
 
