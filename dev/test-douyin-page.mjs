@@ -674,6 +674,100 @@ console.log('\n[17-host] 评论默认 30 / 参数夹取（运行时证据）');
   const dbgOut = await dbgTool.run({ url: TARGET, comments: 1, mode: 'debug' });
   ok('mode:debug 报告含 imageDropped', /"imageDropped":3/.test(dbgOut), 'imageDropped');
   ok('mode:debug 报告含 coverDropped', /"coverDropped":2/.test(dbgOut), 'coverDropped');
+
+  // AC2/AC4（M3）：页面层 statsFound 透传到宿主 debug；douyin_note 文件名用去话题短标题
+  const statDenv = () => ({
+    tabs: {
+      query: async () => [],
+      get: async () => ({ id: 3, status: 'complete', url: `https://www.douyin.com/video/${TARGET}` }),
+      create: async () => ({ id: 3 }),
+      update: async () => ({}),
+      remove: async () => {},
+    },
+    executeScript: async (req) => {
+      if (req.func && req.func.name === 'douyinComments') return commentsStub();
+      return [{ result: {
+        ok: true,
+        source: 'dom-title',
+        raw: {
+          aweme_id: '', desc: '如何制作2D水面 第二期 #a #b', author: { nickname: '迷有事', uid: 'MS4x' },
+          statistics: { digg_count: 834 }, images: [], cover: '', create_time: '', music: { title: '' }, tags: ['a', 'b'],
+        },
+        pageIdentity: { awemeId: TARGET, source: 'pathname' },
+        debug: { containers: [], selectors: [], statsFound: { digg: true, comment: false, collect: false, share: false } },
+      } }];
+    },
+  });
+  const s3 = await loadHost(statDenv());
+  const statTool = s3.CHROME_HOST.makeHost({}).tools.find((x) => x.name === 'douyin_info');
+  const statOut = await statTool.run({ url: TARGET, comments: 1, mode: 'debug' });
+  ok('mode:debug 报告含 statsFound', /"statsFound":\{"digg":true/.test(statOut), 'statsFound');
+  // verify F1：只解析到 digg 时，报告里其余项写「未取到」，不能写 0
+  ok('mode:debug 报告部分统计缺失项写「未取到」', /数据：播放 未取到 · 点赞 834 · 评论 未取到 · 收藏 未取到 · 分享 未取到/.test(statOut), statOut.split('\n').find((l) => l.startsWith('数据：')));
+
+  const savedNames = [];
+  const s4 = await loadHost(statDenv());
+  const noteTool = s4.CHROME_HOST.makeHost({ saveNote: (md, name) => savedNames.push(name) }).tools.find((x) => x.name === 'douyin_note');
+  await noteTool.run({ url: TARGET });
+  ok('douyin_note 文件名用短标题', !!savedNames[0] && savedNames[0].startsWith(`如何制作2D水面 第二期 - ${TARGET}`), savedNames[0]);
+  ok('文件名不含 # 话题', !!savedNames[0] && !savedNames[0].includes('#'), savedNames[0]);
+
+  // verify F8：空文案时 buildNote 标题回落「抖音 <id>」，文件名必须同源（不能是 slugify 的兜底 douyin - <id>）
+  const emptyEnv = {
+    tabs: {
+      query: async () => [],
+      get: async () => ({ id: 3, status: 'complete', url: `https://www.douyin.com/video/${TARGET}` }),
+      create: async () => ({ id: 3 }),
+      update: async () => ({}),
+      remove: async () => {},
+    },
+    executeScript: async (req) => {
+      if (req.func && req.func.name === 'douyinComments') return commentsStub();
+      return [{ result: {
+        ok: true,
+        source: 'dom-title',
+        raw: {
+          aweme_id: '', desc: '', author: { nickname: '迷有事' }, statistics: {},
+          images: [], cover: '', create_time: '', music: { title: '' }, tags: [],
+        },
+        pageIdentity: { awemeId: TARGET, source: 'pathname' },
+        debug: {},
+      } }];
+    },
+  };
+  const savedEmpty = [];
+  const s5 = await loadHost(emptyEnv);
+  const noteEmpty = s5.CHROME_HOST.makeHost({ saveNote: (md, name) => savedEmpty.push({ md, name }) }).tools.find((x) => x.name === 'douyin_note');
+  await noteEmpty.run({ url: TARGET });
+  ok('空文案：frontmatter 标题回落「抖音 <id>」', !!savedEmpty[0] && /title: "抖音 \d+"/.test(savedEmpty[0].md), savedEmpty[0] && savedEmpty[0].name);
+  ok('空文案：文件名与标题同源', !!savedEmpty[0] && savedEmpty[0].name.startsWith(`抖音 ${TARGET} - `), savedEmpty[0] && savedEmpty[0].name);
+
+  // verify F7：文案含独立 --- 行时，文件名必须与 frontmatter 标题同源（都走 noteTitle）
+  const dashEnv = {
+    tabs: {
+      query: async () => [],
+      get: async () => ({ id: 3, status: 'complete', url: `https://www.douyin.com/video/${TARGET}` }),
+      create: async () => ({ id: 3 }),
+      update: async () => ({}),
+      remove: async () => {},
+    },
+    executeScript: async (req) => {
+      if (req.func && req.func.name === 'douyinComments') return commentsStub();
+      return [{ result: {
+        ok: true,
+        source: 'dom-title',
+        raw: rawOf('第一段\n---\n第二段 #话题'),
+        pageIdentity: { awemeId: TARGET, source: 'pathname' },
+        debug: {},
+      } }];
+    },
+  };
+  const savedDash = [];
+  const s6 = await loadHost(dashEnv);
+  const noteDash = s6.CHROME_HOST.makeHost({ saveNote: (md, name) => savedDash.push({ md, name }) }).tools.find((x) => x.name === 'douyin_note');
+  await noteDash.run({ url: TARGET });
+  const dashTitle = savedDash[0] ? (savedDash[0].md.match(/^title: "(.*)"$/m) || [])[1] : '';
+  ok('--- 边界：文件名与 frontmatter 标题同源', !!savedDash[0] && !!dashTitle && savedDash[0].name.startsWith(`${dashTitle} - `), savedDash[0] && savedDash[0].name);
 }
 
 console.log('\n[21] 评论注入只读（静态源码断言）');
@@ -694,6 +788,178 @@ console.log('\n[21] 评论注入只读（静态源码断言）');
   ok('片段无 dispatchEvent(', !body.includes('dispatchEvent('));
   ok('片段不写 innerHTML', !body.includes('innerHTML'));
   ok('片段不用 document.write', !body.includes('document.write'));
+}
+
+console.log('\n[22] 作者排除站点导航 self（AC1）');
+{
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | 导航「我的 / 我的主页」(/user/self) 一律不是作品作者
+  const navSelf = { textContent: '我的', getAttribute: (n) => (n === 'href' ? '/user/self' : null) };
+  const navSelf2 = { textContent: '我的主页', getAttribute: (n) => (n === 'href' ? '/user/self' : null) };
+  const realAuthor = { textContent: '迷有事', getAttribute: (n) => (n === 'href' ? '/user/MS4wLjABAAAAPBYOtest' : null) };
+  const TITLE = '如何制作2D水面 第二期 #游戏制作';
+  const doc = mkDoc({}, '', { 'a[href*="/user/"]': [navSelf, navSelf2, realAuthor] }, TITLE);
+  const loc = { href: `https://www.douyin.com/video/${TARGET}`, pathname: `/video/${TARGET}`, search: '' };
+  const r = load({ document: doc, window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('导航 self 链在前仍取真实作者', r.raw.author.nickname, '迷有事');
+  ok('作者 uid 以 MS4 开头', /^MS4/.test(r.raw.author.uid || ''), r.raw.author.uid);
+  ok('author uid 不为 self', r.raw.author.uid !== 'self');
+
+  // verify F2：作者名节点（data-e2e）命中时也必须拿到 sec_uid（不能是空串）
+  const nameEl = { textContent: '迷有事', getAttribute: () => null, querySelector: () => null };
+  const doc2 = mkDoc({ '[data-e2e="video-desc"]': '文案', '[data-e2e="video-author-name"]': nameEl }, '', { 'a[href*="/user/"]': [navSelf, realAuthor] });
+  const r2 = load({ document: doc2, window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('authorEl 命中时仍取昵称', r2.raw.author.nickname, '迷有事');
+  eq('authorEl 命中时仍能拿 sec_uid', r2.raw.author.uid, 'MS4wLjABAAAAPBYOtest');
+
+  // verify F3：昵称不是链接时，祖先链里先出现的「推荐作者」链接不能冒充作者 sec_uid
+  const recLink = { textContent: '推荐作者', getAttribute: (n) => (n === 'href' ? '/user/RECOMMENDED_UID_0001' : null) };
+  const recWrap = { querySelectorAll: () => [recLink], querySelector: () => recLink, parentElement: null };
+  const midNode = { querySelector: () => null, parentElement: recWrap };
+  const nameEl2 = { textContent: '迷有事', getAttribute: () => null, querySelector: () => null, parentElement: midNode };
+  const doc3 = mkDoc({ '[data-e2e="video-desc"]': '文案', '[data-e2e="video-author-name"]': nameEl2 }, '', { 'a[href*="/user/"]': [recLink] });
+  const r3 = load({ document: doc3, window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('推荐作者链接不冒充作者（宁可空，不写别人）', r3.raw.author, { nickname: '迷有事', uid: '' });
+
+  // verify 第 5 轮 F2：信息区容器里**唯一**一条 /user/ 链接是「推荐作者」时也不得采信（删除「唯一即作者」猜测）
+  const infoBox = { getAttribute: (n) => (n === 'data-e2e' ? 'video-info' : null), querySelectorAll: () => [recLink] };
+  const nameEl3 = { textContent: '迷有事', getAttribute: () => null, querySelector: () => null, parentElement: null };
+  const doc4 = mkDoc({
+    '[data-e2e="video-desc"]': '文案',
+    '[data-e2e="video-author-name"]': nameEl3,
+    '[data-e2e="video-info"]': infoBox,
+  }, '', { 'a[href*="/user/"]': [recLink] });
+  const r4 = load({ document: doc4, window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('信息区唯一链接是推荐作者时不冒充', r4.raw.author, { nickname: '迷有事', uid: '' });
+}
+
+console.log('\n[23] 统计 DOM 解析（AC2）');
+{
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | 页面统计文本整串匹配：834/1.2万/1,234/1.9w
+  const stat = (name, text) => ({ getAttribute: (n) => (n === 'data-e2e' ? name : null), textContent: text });
+  const nodes = [
+    stat('video-action-digg', '834'),
+    stat('video-action-comment', '1.2万'),
+    stat('video-action-collect', '1,234'),
+    stat('video-action-share', '1.9w'),
+  ];
+  const TITLE = '统计数据 #x';
+  const loc = { href: `https://www.douyin.com/video/${TARGET}`, pathname: `/video/${TARGET}`, search: '' };
+  const r = load({ document: mkDoc({}, '', { '[data-e2e]': nodes }, TITLE), window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('digg 834', r.raw.statistics.digg_count, 834);
+  eq('comment 1.2万 → 12000', r.raw.statistics.comment_count, 12000);
+  eq('collect 1,234 → 1234', r.raw.statistics.collect_count, 1234);
+  eq('share 1.9w → 19000', r.raw.statistics.share_count, 19000);
+  eq('statsFound 全 true', r.debug.statsFound, { digg: true, comment: true, collect: true, share: true });
+
+  // 无统计节点 → statistics {} 且 statsFound 全 false（与 [16] 的 statistics 为空兼容）
+  const empty = load({ document: mkDoc({}, '', {}, TITLE), window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('无节点 → statistics 仍为空', empty.raw.statistics, {});
+  eq('无节点 → statsFound 全 false', empty.debug.statsFound, { digg: false, comment: false, collect: false, share: false });
+
+  // verify F1：评论区节点不是作品统计（否则 comment-like-count 会变成点赞数、用户名变成评论数）
+  const commentNodes = [stat('comment-like-count', '834'), stat('comment-username-1', '26')];
+  const rc1 = load({ document: mkDoc({}, '', { '[data-e2e]': commentNodes }, TITLE), window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('评论节点不当统计', rc1.raw.statistics, {});
+  eq('评论节点 → statsFound 全 false', rc1.debug.statsFound, { digg: false, comment: false, collect: false, share: false });
+
+  // verify F1：作品 digg 文本不可解析时，不能由评论点赞数补位
+  const mixedNodes = [stat('video-action-digg', '点赞'), stat('comment-like-count', '777')];
+  const rc2 = load({ document: mkDoc({}, '', { '[data-e2e]': mixedNodes }, TITLE), window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('不可解析的 digg 不被评论点赞补位', rc2.raw.statistics, {});
+
+  // verify F2：数字内部空白不得拼成一个数（"12 34" ≠ 1234）
+  const spaceWrap = { getAttribute: (n) => (n === 'aria-label' ? '点赞' : null), textContent: '12 34' };
+  const rc3 = load({ document: mkDoc({}, '', { '[aria-label], [title]': [spaceWrap] }, TITLE), window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('"12 34" 不拼成 1234', rc3.raw.statistics, {});
+
+  // verify 第 5 轮 F1：二级 aria-label 兜底必须限定在作品信息区/动作栏内。
+  // 页面别处（相关推荐卡片 / 作者也看了）同样带「点赞 1.2万」，整页扫会把别人的数字写成本作品统计。
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | 来源限域：区域外的数字一律不采信
+  const infoBox = { getAttribute: (n) => (n === 'data-e2e' ? 'video-info' : null), querySelectorAll: () => [] };
+  const recCard = { getAttribute: (n) => (n === 'aria-label' ? '点赞' : null), textContent: '1.2万', closest: () => null };
+  const inRegion = {
+    getAttribute: (n) => (n === 'aria-label' ? '点赞' : null),
+    textContent: '834',
+    closest: (sel) => (/video-info/.test(String(sel)) ? infoBox : null),
+  };
+  const rc4 = load({ document: mkDoc({ '[data-e2e="video-info"]': infoBox }, '', { '[aria-label], [title]': [recCard] }, TITLE), window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('区域外 aria-label 不当统计', rc4.raw.statistics, {});
+  eq('区域外 → statsFound 全 false', rc4.debug.statsFound, { digg: false, comment: false, collect: false, share: false });
+  const rc5 = load({ document: mkDoc({ '[data-e2e="video-info"]': infoBox }, '', { '[aria-label], [title]': [recCard, inRegion] }, TITLE), window: noScrollWindow, location: loc }).PAGE.douyinInfo(TARGET);
+  eq('区域内 aria-label 仍解析（取区域内的 834）', rc5.raw.statistics, { digg_count: 834 });
+  eq('区域内 → 只有命中的键为 true', rc5.debug.statsFound, { digg: true, comment: false, collect: false, share: false });
+}
+
+console.log('\n[24] 封面 og:image + 回复 isReply（AC3 / AC5）');
+{
+  // std: STD-094 | RFC 3986（URI）| og:image 过白名单；外域丢弃并计数
+  const GOOD = 'https://p3-sign.douyinpic.com/og.jpg';
+  const BAD = 'https://example.com/og.jpg';
+  const rOg = load({ document: mkDoc({ '[data-e2e="video-desc"]': '文案', 'meta[property="og:image"]': meta(GOOD) }, ''), window: noScrollWindow }).PAGE.douyinInfo(TARGET);
+  eq('无 poster 时用 og:image', rOg.raw.cover, GOOD);
+
+  const rBad = load({ document: mkDoc({ '[data-e2e="video-desc"]': '文案', 'meta[property="og:image"]': meta(BAD) }, ''), window: noScrollWindow }).PAGE.douyinInfo(TARGET);
+  eq('外域 og:image → 空串', rBad.raw.cover, '');
+  ok('外域 og:image 计入 coverDropped', rBad.debug.coverDropped >= 1, 'coverDropped=' + rBad.debug.coverDropped);
+
+  // AC5：reply 节点不是主评论后代时单独成条并标 isReply:true，正文保留
+  const mainItem = {
+    textContent: '甲主评论',
+    querySelector(sel) {
+      if (sel === '[data-e2e="comment-level-1"]') return { textContent: '主评论' };
+      if (sel === '[data-e2e="comment-like-count"]') return null;
+      if (sel === 'a[href*="/user/"]' || sel === 'a') return { textContent: '甲' };
+      return null;
+    },
+  };
+  const replyItem = {
+    textContent: '乙回复正文',
+    querySelector(sel) {
+      if (sel === '[data-e2e="comment-level-1"]') return { textContent: '回复正文' };
+      if (sel === '[data-e2e="comment-like-count"]') return null;
+      if (sel === 'a[href*="/user/"]' || sel === 'a') return { textContent: '乙' };
+      return null;
+    },
+    closest: () => null,
+  };
+  const cdoc = mkDoc({}, '', {
+    '[data-e2e="comment-item"], [data-e2e="comment-item-v2"]': [mainItem],
+    '[data-e2e="comment-reply-item"], [data-e2e="comment-item-reply"]': [replyItem],
+  });
+  const rc = load({ document: cdoc, window: noScrollWindow }).PAGE.douyinComments(20);
+  const rep = (rc.comments || []).find((c) => c.isReply === true);
+  ok('独立 reply 节点 → isReply:true', !!rep, JSON.stringify(rc.comments));
+  eq('回复正文保留', rep && rep.text, '回复正文');
+  eq('主评论 isReply:false', (rc.comments[0] || {}).isReply, false);
+
+  // verify F2：回复挂在主评论下（closest 命中主评论）且主评论正文只取 comment-level-1 时，
+  // 回复不能被「nested → continue」吞掉，必须单独成条（AC5 不丢正文）
+  const nestedReply = Object.assign({}, replyItem, { closest: () => mainItem });
+  const cdoc2 = mkDoc({}, '', {
+    '[data-e2e="comment-item"], [data-e2e="comment-item-v2"]': [mainItem],
+    '[data-e2e="comment-reply-item"], [data-e2e="comment-item-reply"]': [nestedReply],
+  });
+  const rc2 = load({ document: cdoc2, window: noScrollWindow }).PAGE.douyinComments(20);
+  const rep2 = (rc2.comments || []).find((c) => c.isReply === true);
+  ok('嵌套回复单独成条', !!rep2, JSON.stringify(rc2.comments));
+  eq('嵌套回复正文不丢', rep2 && rep2.text, '回复正文');
+
+  // 反向：主评论整段文本里已经含这条回复 → 不重复成条（去重，不产生双份）
+  const mainSwallow = {
+    textContent: '甲主评论 回复正文',
+    querySelector(sel) {
+      if (sel === '[data-e2e="comment-like-count"]') return null;
+      if (sel === 'a[href*="/user/"]' || sel === 'a') return { textContent: '甲' };
+      return null;
+    },
+  };
+  const swallowReply = Object.assign({}, replyItem, { closest: () => mainSwallow });
+  const cdoc3 = mkDoc({}, '', {
+    '[data-e2e="comment-item"], [data-e2e="comment-item-v2"]': [mainSwallow],
+    '[data-e2e="comment-reply-item"], [data-e2e="comment-item-reply"]': [swallowReply],
+  });
+  const rc3 = load({ document: cdoc3, window: noScrollWindow }).PAGE.douyinComments(20);
+  eq('正文已被主评论包含时不重复成条', (rc3.comments || []).length, 1);
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

@@ -6,7 +6,7 @@
 // std: STD-014 | 项目测试口径（测试即契约）| vm.createContext 载入 classic script + eq/ok + process.exit(失败即非 0)
 // std: STD-011 | CommonMark 0.30 + GFM | [6] 断言 frontmatter 恰好两条 ---、三节、独立 --- 行被消掉
 // std: STD-012 | Obsidian 笔记约定（项目事实标准 lib/video.js#buildNote）| [6]/[7] 断言 six 必填字段与 <标题> - <id>.md
-// std: STD-015 | YAML 1.2（仅双引号标量子集）| [7] 断言 yamlQuote 转义引号与换行
+// std: STD-021 | YAML 1.2（仅双引号标量子集）| [7] 断言 yamlQuote 转义引号与换行
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
@@ -300,7 +300,7 @@ console.log('\n[6] 笔记组装：frontmatter + 文案/话题/数据 + 可选评
   });
   const md = D.buildNote(info, [], { url: `https://www.douyin.com/video/${ID}`, fetchedAt: '2026-12-11' });
   ok('frontmatter 起止（恰好两条 ---）', md.startsWith('---\n') && md.split('\n').filter((l) => l === '---').length === 2);
-  ok('frontmatter title', md.includes('title: "正文第一段 — 第二段 #手作"'));
+  ok('frontmatter title 去话题', md.includes('title: "正文第一段 — 第二段"'));
   ok('frontmatter author', md.includes('author: "作者甲"'));
   ok('frontmatter url', md.includes(`url: "https://www.douyin.com/video/${ID}"`));
   ok('frontmatter aweme_id', md.includes(`aweme_id: "${ID}"`));
@@ -308,7 +308,7 @@ console.log('\n[6] 笔记组装：frontmatter + 文案/话题/数据 + 可选评
   ok('frontmatter source', md.includes('source: "douyin-page"'));
   ok('frontmatter create_time / music', md.includes('create_time: "2023-11-15"') && md.includes('music: "背景音乐"'));
   ok('frontmatter 统计', md.includes('play_count: 100000') && md.includes('like_count: 12000'));
-  ok('正文标题', md.includes('# 正文第一段 — 第二段 #手作'));
+  ok('正文标题 去话题', md.includes('# 正文第一段 — 第二段'));
   ok('三节都在', md.includes('## 文案') && md.includes('## 话题') && md.includes('## 数据'));
   ok('文案保留多行', md.includes('正文第一段') && md.includes('第二段 #手作'));
   ok('文案里的独立 --- 被消掉', !/\n---\n第二段/.test(md));
@@ -509,6 +509,152 @@ console.log('\n[12] 逐字稿三态：transcriptMode 边界表 + buildNote 未�
   const mdOff = D.buildNote(info, [], { url: `https://www.douyin.com/video/${ID}`, fetchedAt: '2026-12-11' });
   ok('未请求：无 transcript: 键', !mdOff.includes('transcript:'));
   ok('未请求：无 ## 逐字稿', !mdOff.includes('## 逐字稿'));
+}
+
+console.log('\n[13] 计数解析 parseDomCount + normalizeInfo self 兜底（AC1 / AC2）');
+{
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | 整串数字匹配，非数字 → null；null ≠ 0
+  eq('parseDomCount 834', D.parseDomCount('834'), 834);
+  eq('parseDomCount 1.2万', D.parseDomCount('1.2万'), 12000);
+  eq('parseDomCount 1.2 万（带空格）', D.parseDomCount('1.2 万'), 12000);
+  eq('parseDomCount 1.9w', D.parseDomCount('1.9w'), 19000);
+  eq('parseDomCount 1.9W', D.parseDomCount('1.9W'), 19000);
+  eq('parseDomCount 1,234', D.parseDomCount('1,234'), 1234);
+  eq('parseDomCount 12.5亿', D.parseDomCount('12.5亿'), 1250000000);
+  eq('parseDomCount 数字输入', D.parseDomCount(857), 857);
+  eq('parseDomCount 暂无 → null（不是 0）', D.parseDomCount('暂无'), null);
+  eq('parseDomCount 空串 → null', D.parseDomCount(''), null);
+  eq('parseDomCount undefined → null', D.parseDomCount(undefined), null);
+  eq('parseDomCount 123abc → null（不把前缀数字当统计）', D.parseDomCount('123abc'), null);
+  // verify F2：两个独立数字不能被空白拼成一个数（"12 34" 不得变成 1234）
+  eq('parseDomCount "12 34" → null', D.parseDomCount('12 34'), null);
+  eq('parseDomCount "1 234" → null', D.parseDomCount('1 234'), null);
+  // AC1：站点导航「我的」不是作者，author_id 归一为空串
+  eq('normalizeInfo authorId=self → 空串', D.normalizeInfo({ author: { nickname: '我的', uid: 'self' } }).authorId, '');
+  eq('normalizeInfo authorId=SELF（大小写）→ 空串', D.normalizeInfo({ author: { nickname: 'x', uid: 'SELF' } }).authorId, '');
+  eq('normalizeInfo 正常 uid 不受影响', D.normalizeInfo({ author: { nickname: 'x', uid: 'MS4abc' } }).authorId, 'MS4abc');
+
+  // verify F1：部分解析时逐项三态（缺失项写「未取到」，不写 0）
+  // std: STD-004 | RFC 2119/8174 | 未知统计 MUST NOT 写 0
+  const partial = D.normalizeInfo({
+    aweme_id: ID2, desc: '部分统计',
+    statistics: { digg_count: 834, comment_count: 26, collect_count: 761, share_count: 120 },
+  });
+  eq('部分统计：statsFound.play=false', partial.statsFound.play, false);
+  eq('部分统计：statsFound.digg=true', partial.statsFound.digg, true);
+  const pmd = D.buildNote(partial, [], {});
+  ok('部分统计：已知项照写数值', pmd.includes('like_count: 834') && pmd.includes('comment_count: 26'), 'frontmatter');
+  ok('部分统计：缺失项 frontmatter 不写 0', !/^play_count: 0$/m.test(pmd));
+  ok('部分统计：缺失项正文写「未取到」', /播放：未取到 · 点赞：834/.test(pmd), '数据行');
+  // verify F1（合集路径）：合集 statLine 同样逐项判定，不能把缺失的 play 写成「播放 0」
+  const collPart = D.buildCollection({ items: [{ info: partial }] });
+  ok('合集：部分统计缺失项写「未取到」', collPart.md.includes('- 数据：播放 未取到 · 点赞 834 · 评论 26 · 收藏 761 · 分享 120'), collPart.md.split('\n').find((l) => l.startsWith('- 数据：')));
+  ok('合集：不写「播放 0」冒充', !collPart.md.includes('播放 0'), '数据行');
+  const collUnknown = D.buildCollection({ items: [{ info: D.normalizeInfo({ aweme_id: ID2, desc: 'x' }) }] });
+  ok('合集：一项都没取到仍写单值「未取到」', collUnknown.md.includes('- 数据：未取到'), '数据行');
+  ok('部分统计：正文不写 0 冒充', !pmd.includes('播放：0'));
+  const zero = D.buildNote(D.normalizeInfo({ aweme_id: ID2, desc: '真的 0', statistics: { digg_count: 0 } }), [], {});
+  ok('平台确实 0 时仍写 0', zero.includes('like_count: 0') && /播放：未取到 · 点赞：0/.test(zero), 'zero 与未知可区分');
+}
+
+console.log('\n[14] 短标题 shortTitle + buildNote（AC4 去话题 / ≤60 / 全文保留）');
+{
+  // std: STD-012 | 项目既有约定（Obsidian 笔记）| frontmatter title 与 # 标题去话题，## 文案 保留全文
+  const desc = '如何制作2D水面 第二期 #2D水面制作后期干货分享 #游戏制作 #2d游戏 #独立游戏';
+  eq('shortTitle 去话题', D.shortTitle(desc, []), '如何制作2D水面 第二期');
+  const info = D.normalizeInfo({
+    aweme_id: ID,
+    desc,
+    tags: ['2D水面制作后期干货分享', '游戏制作', '2d游戏', '独立游戏'],
+  });
+  const md = D.buildNote(info, [], { fetchedAt: '2026-12-11' });
+  ok('frontmatter title 无 #', md.includes('title: "如何制作2D水面 第二期"'), 'title 行');
+  ok('frontmatter title ≤60', (() => { const m = /^title: "(.*)"$/m.exec(md); return !!m && m[1].length <= 60; })());
+  ok('## 文案 保留完整话题', md.includes('#2D水面制作后期干货分享') && md.includes('#独立游戏'), '文案节');
+  ok('tags 仍是 4 项', md.includes('tags: "#2D水面制作后期干货分享 #游戏制作 #2d游戏 #独立游戏"'), 'tags 行');
+  ok('# 标题与 frontmatter 一致', md.includes('# 如何制作2D水面 第二期'), '正文标题');
+  const longT = D.shortTitle('甲'.repeat(80), []);
+  ok('超长 → 总长 60', longT.length === 60, String(longT.length));
+  ok('超长 → 以 … 结尾', longT.endsWith('…'));
+  eq('去话题后为空 → 回落原文前 60 字', D.shortTitle('#话题甲 #话题乙', []), '#话题甲 #话题乙');
+  eq('空 desc → 空串', D.shortTitle('', []), '');
+  ok('只有话题时 buildNote 仍有非空标题', D.buildNote(D.normalizeInfo({ aweme_id: ID2, desc: '#只有话题' }), [], {}).includes('# #只有话题'));
+
+  // verify F3：按码点截断，不劈开 emoji 代理对（否则孤立高代理进 YAML/文件名）
+  // std: STD-071 | OWASP ASVS 4.0.3 V5（输入校验 / 文本截断）| Unicode 15.0 / RFC 3629：截断 MUST NOT 切开代理对
+  const hasLoneSurrogate = (s) => {
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const d = s.charCodeAt(i + 1);
+        if (!(d >= 0xdc00 && d <= 0xdfff)) return true;
+        i++;
+      } else if (c >= 0xdc00 && c <= 0xdfff) return true;
+    }
+    return false;
+  };
+  const emojiT = D.shortTitle('😀'.repeat(80), []);
+  eq('emoji 标题按码点总长 60', Array.from(emojiT).length, 60);
+  ok('emoji 截断不产生孤立代理', !hasLoneSurrogate(emojiT), JSON.stringify(emojiT.slice(-3)));
+  const emojiMid = D.shortTitle('甲'.repeat(58) + '😀' + '乙'.repeat(5), []);
+  ok('代理对落在边界也不被劈开', !hasLoneSurrogate(emojiMid) && emojiMid.endsWith('…'), JSON.stringify(emojiMid.slice(-4)));
+
+  // verify 第 5 轮 F4：文件名（slugify）同样按码点截断，且 emoji 标题下与 frontmatter 标题前缀逐字一致
+  // std: STD-071 | OWASP ASVS 4.0.3 V5（输入校验 / 文本截断）| 文件名截断 MUST NOT 切开代理对
+  // std: STD-093 | Chrome 下载契约 | 文件名与标题同源（同一 noteTitle/slugify 链路）
+  const emojiSlug = D.slugify('😀'.repeat(40));
+  eq('emoji 文件名按码点保留 40', Array.from(emojiSlug).length, 40);
+  ok('emoji 文件名不产生孤立代理', !hasLoneSurrogate(emojiSlug), JSON.stringify(emojiSlug.slice(-2)));
+  const emojiFile = D.fileName(emojiT, ID2);
+  ok('emoji 文件名前缀 == 标题', emojiFile.startsWith(emojiT + ' - '), JSON.stringify(emojiFile.slice(0, 8)));
+  const emojiFile2 = D.fileName(D.shortTitle('甲'.repeat(11) + '😀'.repeat(30), []), ID2);
+  ok('中文+emoji 文件名不劈代理对', !hasLoneSurrogate(emojiFile2), JSON.stringify(emojiFile2.slice(0, 12)));
+}
+
+console.log('\n[15] 评论清洗 cleanCommentText + normalizeComments（AC5 只留正文）');
+{
+  // std: STD-005 | OWASP ASVS 4.0.3 V5 | 页面评论是不可信文本：剥作者前缀与时间/赞数/UI 尾缀
+  const cs = D.normalizeComments([{ author: 'Relive♪Blue', text: 'Relive♪Blue...3d的水面…15小时前·四川1分享回复' }]);
+  eq('证据行 → 只留正文', cs[0].text, '3d的水面…');
+  eq('timeText 分离', cs[0].timeText, '15小时前·四川');
+  eq('likeCount 分离', cs[0].likeCount, 1);
+  eq('author 原样保留', cs[0].author, 'Relive♪Blue');
+  eq('时间/地区/赞数不残留进正文', !/15小时前|四川|分享|回复/.test(cs[0].text), true);
+
+  const keep = D.normalizeComments([{ author: '甲', text: '谢谢回复' }]);
+  eq('「谢谢回复」不误伤', keep[0].text, '谢谢回复');
+  const emoji = D.normalizeComments([{ author: '甲', text: '😀😀' }]);
+  eq('纯表情保留', emoji.length === 1 && emoji[0].text, '😀😀');
+  eq('空正文丢弃', D.normalizeComments([{ author: '甲', text: '' }, { author: '乙', text: '   ' }]).length, 0);
+  eq('只剩作者名 → 丢弃', D.normalizeComments([{ author: '甲', text: '甲' }]).length, 0);
+
+  const reply = D.normalizeComments([{ author: '乙', text: '回复内容', isReply: true }]);
+  ok('isReply 保留正文', reply.length === 1 && reply[0].isReply === true && reply[0].text === '回复内容');
+  eq('普通评论默认 isReply=false', cs[0].isReply, false);
+  const at = D.normalizeComments([{ author: '丙', text: '回复 @甲：同意' }]);
+  eq('嵌套「回复 @甲：」前缀去掉', at[0].text, '同意');
+  // verify F8：裸 `@提及` 只在回复语境才是页面前缀；普通评论里的 @ 是用户正文，不得删
+  eq('普通评论 @提及 保留', D.normalizeComments([{ author: '丁', text: '@张三 今天几点' }])[0].text, '@张三 今天几点');
+  eq('回复 @提及 去前缀', D.normalizeComments([{ author: '丁', text: '@张三 同意', isReply: true }])[0].text, '同意');
+  // verify 第 5 轮 F3：回复 `@甲：内容` 形状必须连冒号一起剥，正文不得残留前导「：」
+  eq('回复 @提及:（带冒号）→ 不残留冒号', D.normalizeComments([{ author: '丁', text: '@甲：谢谢分享', isReply: true }])[0].text, '谢谢分享');
+
+  const md = D.buildNote(D.normalizeInfo({ aweme_id: ID, desc: 'x' }), [{ author: '乙', text: '回复内容', likes: 0, isReply: true }], {});
+  ok('buildNote 回复行含「回复」标记且正文在', md.includes('- **乙**（回复）：回复内容'), '回复行');
+
+  // verify F4：正文中间的「3天前」不当发布时间；单个「分享」不当按钮尾缀
+  eq('正文里的「3天前」不被当尾缀', D.normalizeComments([{ author: '某甲', text: '你好3天前我们见过' }])[0].text, '你好3天前我们见过');
+  eq('正文里的「3天前」不进 timeText', D.normalizeComments([{ author: '某甲', text: '你好3天前我们见过' }])[0].timeText, '');
+  eq('结尾单个「1万分享」不被截断', D.normalizeComments([{ author: '某甲', text: '确实1万分享' }])[0].text, '确实1万分享');
+  eq('尾部「赞数 + 分享回复」仍被剥离', D.normalizeComments([{ author: '某乙', text: '不错12分享回复' }])[0].text, '不错');
+
+  // verify F3：自然中文里的 UI 词（不紧邻时间/赞数）不是按钮尾缀，不得剥掉
+  eq('「请分享回复」保持原样', D.normalizeComments([{ author: '甲', text: '请分享回复' }])[0].text, '请分享回复');
+  eq('「欢迎大家分享回复」保持原样', D.normalizeComments([{ author: '甲', text: '欢迎大家分享回复' }])[0].text, '欢迎大家分享回复');
+  eq('作者名同形开头（无省略号）不误剥', D.normalizeComments([{ author: '好', text: '好的谢谢' }])[0].text, '好的谢谢');
+  eq('作者名 + 省略号仍剥离', D.normalizeComments([{ author: '甲', text: '甲…正文内容' }])[0].text, '正文内容');
+  eq('时间紧邻单个 UI 词仍剥离', D.normalizeComments([{ author: '甲', text: '正文3天前·江苏分享' }])[0].text, '正文');
+  eq('时间紧邻单个 UI 词 → timeText', D.normalizeComments([{ author: '甲', text: '正文3天前·江苏分享' }])[0].timeText, '3天前·江苏');
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
