@@ -384,9 +384,14 @@ console.log('\n[10] pickMedia / 直链白名单 / identityOk / clampFrames');
   // 失败原因
   const allBlocked = V.pickMedia([Vd('https://evil.example/v', 18, 360, 1), A('https://evil.example/a', 'audio/mp4', 1)]);
   eq('全部被白名单拒绝 → blocked-domain', [allBlocked.ok, allBlocked.reason], [false, 'blocked-domain']);
-  eq('只有视频没有音频 → no-audio', V.pickMedia([Vd(G + '&v', 18, 360, 1)]).reason, 'no-audio');
-  eq('只有音频没有视频 → no-video', V.pickMedia([A(G + '&a', 'audio/mp4', 1)]).reason, 'no-video');
-  eq('非数组 → 缺音频', V.pickMedia(null).reason, 'no-audio');
+  // AC2：单轨仍 ok，用 hasAudio/hasVideo 表达缺哪条；两轨皆无才是 no-media
+  const onlyVideo = V.pickMedia([Vd(G + '&v', 18, 360, 1)]);
+  eq('只有视频：ok=true / hasAudio=false / hasVideo=true / reason 空',
+    [onlyVideo.ok, onlyVideo.hasAudio, onlyVideo.hasVideo, onlyVideo.reason], [true, false, true, '']);
+  const onlyAudio = V.pickMedia([A(G + '&a', 'audio/mp4', 1)]);
+  eq('只有音频：ok=true / hasAudio=true / hasVideo=false / reason 空',
+    [onlyAudio.ok, onlyAudio.hasAudio, onlyAudio.hasVideo, onlyAudio.reason], [true, true, false, '']);
+  eq('非数组 → no-media', [V.pickMedia(null).ok, V.pickMedia(null).reason], [false, 'no-media']);
 
   // identityOk
   ok('同一 id 判 true', V.identityOk(ID, ID) === true);
@@ -661,6 +666,72 @@ console.log('\n[15] PAGE.youtubeMedia：请求形状 / 身份自证 / 错误映�
     const r = await PAGE.youtubeMedia(ID);
     ok('fetch 抛错 → __err 含原始消息', typeof r.__err === 'string' && /boom network/.test(r.__err), r.__err);
   }
+}
+
+// std: STD-004 | RFC 2119/8174 | 需要什么说什么：no-audio / no-video 只描述缺的那条，不冒充「没有内容」
+// std: STD-008 | YAML 1.2 | segment_count 必须等于正文实际分段数（ASR / 字幕两条分支同源）
+console.log('\n[16] 单轨媒体 + 调用侧分离 + segment_count 同源');
+{
+  const A = (url, mime, bitrate, itag) => ({ url, mimeType: mime, bitrate: bitrate, itag: itag || 140 });
+  const Vd = (url, itag, height, bitrate) => ({ url, mimeType: 'video/mp4; codecs="avc1"', itag: itag, height: height, width: 0, bitrate: bitrate || 0 });
+  const G = 'https://rr1---sn-x.googlevideo.com/videoplayback?x=1';
+
+  // AC2：单轨 ok=true，缺哪条由 hasAudio/hasVideo 表达
+  const onlyAudio = V.pickMedia([A(G + '&a', 'audio/mp4', 128000, 140)]);
+  eq('仅音频 → ok/hasAudio/hasVideo/reason',
+    [onlyAudio.ok, onlyAudio.hasAudio, onlyAudio.hasVideo, onlyAudio.reason], [true, true, false, '']);
+  ok('仅音频 → audio 有值、video 为 null', !!onlyAudio.audio && onlyAudio.video === null);
+  const onlyVideo = V.pickMedia([Vd(G + '&v', 18, 360, 551000)]);
+  eq('仅画面 → ok/hasAudio/hasVideo/reason',
+    [onlyVideo.ok, onlyVideo.hasAudio, onlyVideo.hasVideo, onlyVideo.reason], [true, false, true, '']);
+  eq('两轨皆无 → no-media', [V.pickMedia([]).ok, V.pickMedia([]).reason], [false, 'no-media']);
+  eq('非数组 → no-media', V.pickMedia(null).reason, 'no-media');
+
+  // AC3：按消费方取轨；两轨皆无时各报各的
+  eq('仅音频 → ASR 可用', [V.mediaFor('audio', onlyAudio).ok, V.mediaFor('audio', onlyAudio).url], [true, onlyAudio.audio.url]);
+  eq('仅音频 → OCR 报 no-video', [V.mediaFor('video', onlyAudio).ok, V.mediaFor('video', onlyAudio).reason], [false, 'no-video']);
+  eq('仅画面 → OCR 可用', V.mediaFor('video', onlyVideo).ok, true);
+  eq('仅画面 → ASR 报 no-audio', V.mediaFor('audio', onlyVideo).reason, 'no-audio');
+  eq('两轨皆无 → ASR no-audio', V.mediaFor('audio', V.pickMedia([])).reason, 'no-audio');
+  eq('两轨皆无 → OCR no-video', V.mediaFor('video', V.pickMedia([])).reason, 'no-video');
+
+  // 安全硬失败不被吞
+  const blockedPick = V.pickMedia([A('https://evil.example/a', 'audio/mp4', 1)]);
+  eq('全被白名单拒绝 → pickMedia/mediaFor 都保留 blocked-domain',
+    [blockedPick.reason, V.mediaFor('audio', blockedPick).reason], ['blocked-domain', 'blocked-domain']);
+
+  // AC1 + AC3：仅音频 → 逐字稿成功 + OCR 报 no-video，两节并存
+  const audioNote = V.buildNote({
+    videoId: ID,
+    lang: 'en',
+    segments: [],
+    transcript: { requested: true, ok: true, segments: [{ start: 1, text: 'asr a' }, { start: 2, text: 'asr b' }] },
+    ocr: { ok: false, reason: V.errorText('no-video'), segments: [], screenshots: [] },
+    fetchedAt: '2026-12-05',
+  });
+  ok('仅音频：逐字稿写进正文', audioNote.includes('## 逐字稿') && audioNote.includes('asr a') && audioNote.includes('asr b'));
+  ok('仅音频：画面文字未取到（no-video 文案）', audioNote.includes('画面文字未取到：') && audioNote.includes('没有可截图的视频流'));
+  eq('仅音频：segment_count = 2', /segment_count: 2\n/.test(audioNote), true);
+
+  // AC1 + AC3：仅画面 → OCR 成功 + 逐字稿报 no-audio
+  const videoNote = V.buildNote({
+    videoId: ID,
+    lang: 'en',
+    segments: [],
+    transcript: { requested: true, ok: false, reason: V.errorText('no-audio'), segments: [] },
+    ocr: { ok: true, segments: [{ start: 3, text: 'on screen' }], screenshots: [] },
+    fetchedAt: '2026-12-05',
+  });
+  ok('仅画面：逐字稿未取到（no-audio 文案）', videoNote.includes('逐字稿未取到：') && videoNote.includes('没有可转写的音频流'));
+  ok('仅画面：画面文字写进正文', videoNote.includes('## 画面文字') && videoNote.includes('on screen'));
+  eq('仅画面：segment_count = 0（正文无分段）', /segment_count: 0\n/.test(videoNote), true);
+
+  // AC1：有字幕分支仍数字幕段；segmentCountOf 两分支同源
+  const capNote = V.buildNote({ videoId: ID, segments: [{ start: 1, text: 'a' }, { start: 2, text: 'b' }, { start: 3, text: 'c' }] });
+  eq('有字幕分支 segment_count = 3', /segment_count: 3\n/.test(capNote), true);
+  eq('segmentCountOf 两分支',
+    [V.segmentCountOf({ segments: [], transcript: { ok: true, segments: [{ start: 1, text: 'a' }, { start: 2, text: 'b' }] } }),
+      V.segmentCountOf({ segments: [{ start: 1, text: 'a' }] })], [2, 1]);
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
