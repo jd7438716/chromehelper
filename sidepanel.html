@@ -16,6 +16,7 @@
     <div class="topbar-actions">
       <button id="btnNew" class="icon-btn" title="新对话">＋</button>
       <button id="btnSessions" class="icon-btn" title="历史对话">☰</button>
+      <button id="btnNotes" class="icon-btn" title="笔记库">📚</button>
       <button id="btnSkills" class="icon-btn" title="Skills">✦</button>
       <button id="btnSettings" class="icon-btn" title="设置">⚙</button>
     </div>
@@ -166,6 +167,24 @@ requires: [browser_snapshot]
     </div>
   </dialog>
 
+  <!-- 笔记库（📚）：保存的笔记自动入库，可搜索 / 预览 / 复制 / 重新下载 / 删除索引
+       std: STD-108 | WCAG 2.2 — AA（新增 UI 控件）| 搜索框 aria-label、四个操作按钮有可见文本、删除二次确认
+       std: STD-107 | OWASP Top 10 2021 — A03 注入（XSS）| 列表/预览只由 sidepanel.js 用 textContent 填充，无模板拼接 -->
+  <dialog id="notes" class="settings skills-dlg notes-dlg">
+    <div class="settings-body">
+      <h2>笔记库 <span class="ver" id="noteCount"></span></h2>
+      <input type="search" id="noteSearch" placeholder="搜索标题 / 作者 / 标签 / 链接" aria-label="搜索笔记" />
+      <div id="noteList" class="skill-list note-list"></div>
+      <div id="notePreview" class="note-preview"><pre id="notePreviewBody"></pre></div>
+      <div class="note-actions">
+        <button id="noteCopy" type="button">复制</button>
+        <button id="noteRedownload" type="button">重新下载</button>
+        <button id="noteDelete" type="button" class="danger">删除</button>
+        <button id="noteClose" type="button" class="ghost">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
 
   <script src="lib/markdown.js"></script>
   <script src="lib/skills.js"></script>
@@ -174,6 +193,8 @@ requires: [browser_snapshot]
   <script src="lib/video.js"></script>
   <script src="lib/page-fns.js"></script>
   <script src="lib/douyin.js"></script>
+  <script src="lib/notes.js"></script>
+  <script src="lib/notes-store.js"></script>
   <script src="lib/host-chrome.js"></script>
   <script src="lib/deepseek.js"></script>
   <script src="lib/agent.js"></script>

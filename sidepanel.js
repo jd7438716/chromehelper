@@ -1024,6 +1024,237 @@
     appendNotice('已导出 ' + all.length + ' 个 skill');
   };
 
+  // ───────────── 笔记库界面（📚）─────────────
+  // 数据来自 IndexedDB（lib/notes-store.js），搜索/排序来自纯函数层（lib/notes.js）。
+  // std: STD-107 | OWASP Top 10 2021 — A03 注入（XSS）| 库内容一律 el()/textContent 渲染，不拼 HTML
+  // std: STD-108 | WCAG 2.2 — AA（新增 UI 控件）| 搜索框 aria-label、按钮有文本、行可 Tab/Enter 选中、删除二次确认
+  // std: STD-109 | PIPL 2021（删除权）| 删除只删索引，文案明说文件仍在下载目录
+  let noteSel = null;
+  let noteEntry = null;
+  // 渲染序号：搜索框输入很快时，只让最后这次渲染落地（避免旧结果覆盖新结果）
+  let noteRenderSeq = 0;
+  // 键盘选中后要重建列表 → 用这个标记把焦点还给选中行（只对键盘交互置位）
+  let noteRefocus = false;
+
+  const notesStore = () => (typeof NOTES_STORE !== 'undefined' && NOTES_STORE ? NOTES_STORE : null);
+  const notesApi = () => (typeof NOTES !== 'undefined' && NOTES ? NOTES : null);
+
+  const noteTime = (ts) => {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return '未知时间';
+    const d = new Date(n);
+    const pad = (x) => String(x).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const noteSize = (e) => {
+    const bytes = Number(e && e.bytes);
+    const chars = Number(e && e.size);
+    if (Number.isFinite(bytes) && bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    if (Number.isFinite(bytes) && bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (Number.isFinite(chars) ? chars : 0) + ' 字符';
+  };
+  // 来源标签（AC5）：type 在入库时已写入（video / image / generic），这里只做中文映射；
+  // 未知类型原样显示，不当成错误（库里的数据不可信，也不是枚举封闭的）。
+  // std: STD-107 | OWASP Top 10 2021 — A03 注入（XSS）| 标签文本只经 textContent 渲染
+  const NOTE_TYPE_LABEL = { video: '抖音 · 视频', image: '抖音 · 图文', generic: '通用笔记' };
+  const noteTypeLabel = (e) => {
+    const t = String((e && e.type) || '').trim();
+    return NOTE_TYPE_LABEL[t] || t || '通用笔记';
+  };
+
+  /** 预览区：按 id 懒加载正文（列表只带元信息），最长显示 8000 字 */
+  async function renderNotePreview(id) {
+    const body = $('#notePreviewBody');
+    const btnCopy = $('#noteCopy');
+    const btnDown = $('#noteRedownload');
+    const btnDel = $('#noteDelete');
+    if (!body) return;
+    // 选中切换的瞬间就把上一份 entry 作废并禁用操作按钮：
+    // 否则 await store.get() 的窗口里，点「复制/重新下载」会作用到上一条笔记。
+    noteEntry = null;
+    if (btnCopy) btnCopy.disabled = true;
+    if (btnDown) btnDown.disabled = true;
+    if (btnDel) btnDel.disabled = true;
+    const store = notesStore();
+    let entry = null;
+    if (id && store) {
+      try { entry = await store.get(id); } catch (_) { entry = null; }
+      // 等待期间用户又点了别的条目 → 丢弃这次结果，避免预览串台
+      if (noteSel !== id) return;
+    }
+    noteEntry = entry || null;
+    body.textContent = '';
+    const usable = !!(entry && entry.content && !entry.contentOmitted);
+    if (btnCopy) btnCopy.disabled = !usable;
+    if (btnDown) btnDown.disabled = !usable;
+    if (btnDel) btnDel.disabled = !entry;
+    if (!entry) { body.textContent = '选中一条笔记查看正文。'; return; }
+    const head = [
+      String(entry.title || entry.filename || '(无标题)'),
+      `${String(entry.author || '未取到')} · ${noteTime(entry.createdAt)} · ${noteSize(entry)}`,
+    ];
+    if (entry.url) head.push(String(entry.url));
+    if (Array.isArray(entry.tags) && entry.tags.length) head.push('标签：' + entry.tags.join('、'));
+    head.push('');
+    if (entry.contentOmitted) {
+      head.push('正文未入库（超过 5MB，只保存了元信息）。');
+    } else if (!entry.content) {
+      head.push('（正文为空）');
+    } else {
+      const text = String(entry.content);
+      head.push(text.slice(0, 8000));
+      if (text.length > 8000) head.push('', `…（已截断，共 ${text.length} 字）`);
+    }
+    body.textContent = head.join('\n');
+  }
+
+  /** 列表 + 搜索：库为空 / 无命中都给明确中文空状态 */
+  async function renderNotes() {
+    const listBox = $('#noteList');
+    const countEl = $('#noteCount');
+    const qEl = $('#noteSearch');
+    if (!listBox) return;
+    const seq = ++noteRenderSeq;
+    const q = qEl ? qEl.value : '';
+    listBox.textContent = '';
+    const api = notesApi();
+    if (!notesStore() || !api) {
+      listBox.appendChild(el('div', 'note-empty', '当前环境不支持 IndexedDB（笔记库不可用）'));
+      if (countEl) countEl.textContent = '';
+      await renderNotePreview(null);
+      return;
+    }
+    let rows = [];
+    try {
+      const all = await NOTES_STORE.list();
+      if (seq !== noteRenderSeq) return;
+      rows = api.sortNotes(api.searchNotes(all, q), 'newest');
+    } catch (err) {
+      if (seq !== noteRenderSeq) return;
+      listBox.appendChild(el('div', 'note-empty', '读取笔记库失败：' + String((err && err.message) || err)));
+      if (countEl) countEl.textContent = '';
+      await renderNotePreview(null);
+      return;
+    }
+    if (seq !== noteRenderSeq) return;
+    if (countEl) countEl.textContent = rows.length ? `（${rows.length}）` : '';
+    if (!rows.length) {
+      const kw = String(q || '').trim();
+      listBox.appendChild(el('div', 'note-empty', kw
+        ? `没有匹配「${kw}」的笔记。`
+        : '笔记库还是空的。保存笔记（如生成抖音笔记）后会自动出现在这里。'));
+      noteSel = null;
+      await renderNotePreview(null);
+      return;
+    }
+    // 选中项被删除或被搜索过滤 → 回落到第一条（不留悬空选中）
+    if (!noteSel || !rows.some((e) => e && e.id === noteSel)) noteSel = rows[0].id;
+    for (const e of rows) {
+      const title = String(e.title || e.filename || '(无标题)');
+      const row = el('div', 'note-row' + (e.id === noteSel ? ' sel' : ''));
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      row.dataset.id = String(e.id || '');
+      row.title = title;
+      row.appendChild(el('div', 'note-title', title));
+      // 来源标签（type）+ 标签（tags）：AC5 要求列表行可见，最多显示 4 个标签，其余折叠成 +N
+      const srcBox = el('div', 'note-src');
+      srcBox.appendChild(el('span', 'note-badge', noteTypeLabel(e)));
+      const tags = Array.isArray(e.tags) ? e.tags.map((t) => String(t)).filter(Boolean) : [];
+      for (const t of tags.slice(0, 4)) srcBox.appendChild(el('span', 'note-tag', '#' + t));
+      if (tags.length > 4) srcBox.appendChild(el('span', 'note-tag', `+${tags.length - 4}`));
+      row.appendChild(srcBox);
+      row.appendChild(el('div', 'note-meta',
+        `${String(e.author || '未取到')} · ${noteTime(e.createdAt)} · ${noteSize(e)}${e.contentOmitted ? ' · 正文未入库' : ''}`));
+      // 键盘选中后整表会重建，必须把焦点还回选中的那一行（否则 Enter 后焦点掉回 body）
+      const pick = (viaKeyboard) => {
+        noteSel = e.id;
+        noteRefocus = !!viaKeyboard;
+        renderNotes();
+      };
+      row.onclick = () => pick(false);
+      row.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(true); } };
+      listBox.appendChild(row);
+    }
+    if (noteRefocus) {
+      noteRefocus = false;
+      const rowsEls = listBox.querySelectorAll('.note-row');
+      for (const r of rowsEls) {
+        if (r.dataset.id === String(noteSel)) { r.focus(); break; }
+      }
+    }
+    await renderNotePreview(noteSel);
+  }
+
+  /** 复制正文：优先 clipboard API，失败回退 textarea + execCommand */
+  async function copyToClipboard(text) {
+    const s = String(text == null ? '' : text);
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(s);
+        return true;
+      }
+    } catch (_) { /* 落到 textarea 回退 */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = s;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const okd = document.execCommand && document.execCommand('copy');
+      ta.remove();
+      return !!okd;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function deleteNote() {
+    const entry = noteEntry;
+    if (!entry || !notesStore()) return;
+    const label = String(entry.title || entry.filename || entry.id);
+    if (!confirm(`删除笔记库条目「${label}」？只删索引，下载目录里的文件不受影响。`)) return;
+    try {
+      // std: STD-109 | PIPL 2021（删除权）| 只删索引：下载目录里的 .md 文件不动
+      await NOTES_STORE.remove(entry.id);
+      noteSel = null;
+      noteEntry = null;
+      appendNotice(`已从笔记库删除索引：${label}（文件仍在下载目录）`);
+    } catch (err) {
+      appendNotice('删除失败：' + String((err && err.message) || err), 'error');
+    }
+    await renderNotes();
+  }
+
+  $('#btnNotes').onclick = () => {
+    renderNotes();
+    $('#notes').showModal();
+  };
+  $('#noteSearch').oninput = () => { renderNotes(); };
+  $('#noteCopy').onclick = async () => {
+    const entry = noteEntry;
+    if (!entry || !entry.content || entry.contentOmitted) {
+      appendNotice('没有可复制的正文（正文未入库或为空）', 'warn');
+      return;
+    }
+    const okd = await copyToClipboard(entry.content);
+    appendNotice(okd ? '已复制笔记正文' : '复制失败：浏览器拒绝了剪贴板访问', okd ? '' : 'warn');
+  };
+  $('#noteRedownload').onclick = () => {
+    const entry = noteEntry;
+    if (!entry) return;
+    if (entry.contentOmitted || !entry.content) {
+      appendNotice('正文未入库（超过 5MB），无法重新下载', 'warn');
+      return;
+    }
+    // std: STD-112 | CommonMark 0.30 / GFM（内容完整性）| 原样回放：不解析、不改写、不重新渲染
+    downloadText(entry.content, entry.filename);
+    appendNotice('已重新下载：' + String(entry.filename || 'note.md'));
+  };
+  $('#noteDelete').onclick = () => deleteNote();
+  $('#noteClose').onclick = () => $('#notes').close();
+
   // ───────────── 启动 ─────────────
   (async function init() {
     try {

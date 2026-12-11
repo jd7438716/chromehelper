@@ -58,6 +58,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | **抖音收藏夹 / 合集批量** | 收藏夹 / 合集 / 主页作品列表页 → **一个**合集 Markdown（目录 + 未完成小节）；默认不限量（`limit` 0 / 省略 = 不限，上限 500），按作品 id 全局去重（跨收藏夹/跨合集/跨次），串行 + 间隔 ≥1.5s，单条失败不中断，连续 3 条或风控/登录即停；进度与去重索引本地保存、可断点续跑（`reset` 清进度 / `forgetSeen` 清去重索引）；只读、会滚动列表加载更多 |
 | **抖音逐字稿** | `douyin_transcript`：浏览器把播放直链发给你配置的抖音助手后端转写，2s 轮询返回带 `[mm:ss]` 的分段文本（约 30 秒 / 4 分钟视频）；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**（未传：设置里配了 token 就自动带；没配就不请求后端、笔记照常产出并提醒「未配置抖音助手后端」），`false` 强制关、`true` 强制开；后端地址默认 `https://douyin-helper.xiaozhai.dev`，需要先在 ⚙ 填 token，未配置/401/429/5xx/超时/没拿到播放地址/0 段全部中文可归因，失败时文案笔记照常产出 |
 | **抖音学习版笔记** | 取逐字稿（`douyin_note({transcript:true})`）→ 按七段骨架（一句话结论 / 概念卡 / 操作步骤 / 原理与公式 / 易错点 / 自测题 / 时间锚点索引）**重构** → `save_note({filename, content})` 落盘；skill 明写两条禁令：不贴逐字稿原文、不编造视频没讲的步骤。图片可选 base64 内嵌（`douyin_note({embedImages:true})`，离线可看，4MB 上限） |
+| **笔记库** | 保存的笔记（视频/抖音/通用/合集）自动入库到本机 IndexedDB；顶栏 📚 可搜索（标题/作者/标签/链接）、预览、复制、重新下载、删除索引；单条正文上限 5 MB，超限只存元信息 |
 | **长对话** | 超预算自动把老轮次压成工作记录，会话不会撑爆 |
 | **会话** | 历史对话可搜索（标题+正文）、导出 Markdown、双击改名；底部常驻累计 token（填了单价才估算费用） |
 | **消息级操作** | 每条消息可复制；用户消息可「编辑重发」（先确认）；出错时提示条上带「重试」 |
@@ -139,6 +140,9 @@ docs/                         开发环境说明、交接文档
 | `douyin_info` | 读单个抖音作品的文案/话题/数据/图文图片链接/公开评论/逐字稿（运行期三态，默认 auto）；只读、不落盘；身份以页面自证（canonical/og:url/路径）为准，对不上就报错 |
 | `douyin_note` | 把抖音作品整理成 Obsidian 风格 `.md`（frontmatter + 文案/话题/数据/评论 + 可选 `## 逐字稿`）并下载；`transcript` 三态：未传 = 自动（配了 token 就转写，没配就提醒）、`false` = 关、`true` = 开；`embedImages` 默认 `false`，`true` 时把封面/图集内嵌为 data URI（4MB 上限，超限跳过并注明、非图片类型丢弃、失败保留 URL）；身份校验失败不落盘 |
 | `save_note` | 把助手生成的 Markdown（如学习笔记）保存为文件；`filename` 会清洗（取最后一段、去路径/非法字符、禁止 `..`），`content` UTF-8 上限 5MB；无宿主回调时返回「宿主不支持保存」 |
+| `note_list` | 列出/搜索笔记库（本机 IndexedDB）：`query` 匹配标题/作者/标签/链接，`limit` 默认 20（上限 100）；每条带可复制的 id、时间、大小 |
+| `note_get` | 读某条笔记正文，分段返回（每段 ≤8000 字，尾部提示 `offset` 续读）；正文超 5MB 只存元信息时明确说明 |
+| `note_delete` | 从笔记库删除索引；**文件仍在下载目录，需要手动删除**；id 不存在时中文报错 |
 | `douyin_collection` | 收藏夹 / 合集 / 作品列表页批量 → 一个合集 `.md`；默认不限量（`limit` 0/省略 = 不限，上限 500）、按作品 id 全局去重、串行间隔 ≥1.5s、单条失败进「未完成」、可断点续跑（`reset` / `forgetSeen`）；只读 |
 | `douyin_transcript` | 抖音视频逐字稿（`[mm:ss]` 分段）；浏览器上送播放直链给你配置的后端（默认 `https://douyin-helper.xiaozhai.dev`），2s 轮询、`maxWaitSec` 默认 180（30–600）；需要先配后端 token；不做本地转写 |
 | `web_search` / `read_url` | REST 搜索 / 抓取（结果含 `authority`、`rerank_score`） |
@@ -205,6 +209,8 @@ requires: [browser_snapshot, web_search]
 
 ## 开发与测试
 
+> 版本：当前工作区 `0.9.4`；笔记库（`note_*` 工具 + 📚 面板）为向后兼容新增，**候选 0.9.5** —— manifest.json 由发版统一 bump。
+
 ```powershell
 node dev/build.mjs           # 产出 dist/（只复制扩展真正需要的文件）
 node dev/serve.mjs           # preview 服务器（8099）
@@ -218,6 +224,7 @@ node dev/test-douyin.mjs     # 抖音：链接 / 短链 / 分享口令 / 宽容�
 node dev/test-douyin-page.mjs # 抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 可见 DOM 富提取 / 作者排除 self / 统计 DOM 解析 / 封面白名单（含 og:image）/ 回复 isReply / 评论默认 30（151 项）
 node dev/test-douyin-collection.mjs # 抖音收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成（242 项）
 node dev/test-douyin-transcript.mjs # 抖音逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与体积 / 图片内嵌与 4MB 预算（207 项）
+node dev/test-notes.mjs      # 笔记库：纯函数 / 存储层（内存适配器）/ 宿主自动入库 / note_list·note_get·note_delete（91 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 ```
 
@@ -309,6 +316,10 @@ taskkill /PID <pid> /T /F                      # 用完关掉
   ```
 
 - `chrome.storage.local` **不加密**，同机程序可读 —— 建议用限额的子 key，别放主 key
+- **笔记库只存本机**：保存的笔记正文与页面公开元信息写入侧栏同源的 **IndexedDB（数据库 `dsh-notes`、对象仓库 `notes`，keyPath `id`）**，
+  不上传、不联网、不含 token/cookie；单条正文上限 **5 MB**（超限只存元信息）。
+  **删除只删索引** —— 下载目录里的 `.md` 文件不受影响，需要**手动删除**；
+  **清空浏览器站点数据会丢索引**（文件还在下载目录，但笔记库查不到）。
 - **抖音逐字稿 token** 只存本机 `chrome.storage.local.settings.douyinToken`，只发往你在设置里填的后端（`authorization: Bearer`，不带 cookie）；
   服务端那一份 token 在 mf01 服务器 `~/douyin-helper/.env`（客户端永不读取）。要停用在设置里勾「清除已保存的 token」再保存即可。
 - **抖音助手后端**：默认地址 `https://douyin-helper.xiaozhai.dev`（只允许 https，本机联调可用 `http://127.0.0.1` / `http://localhost`）。

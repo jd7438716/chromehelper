@@ -1,0 +1,316 @@
+// dev/test-notes.mjs — 笔记库（lib/notes.js / lib/notes-store.js / host 接线）单测
+// 用法: node dev/test-notes.mjs
+//
+// [1]-[5] 纯函数（vm 载入 classic script 取 sandbox.NOTES，另 require 一次验 module.exports）；
+// [6] 存储层（createStore + 内存适配器，不碰真实 IndexedDB）；
+// [7] 宿主接线与 note_list / note_get / note_delete（vm 沙箱 + chrome 桩）。
+// std: STD-092 | 项目既有约定 — 测试即契约（dev/test-*.mjs）| vm.createContext 载入 + ok/eq + 失败 exit≠0；全部离线（零网络、零真实浏览器）
+// std: STD-111 | 项目既有约定 — 分层与测试口径 | 纯函数层零 IO、测试失败 exit≠0、不改既有断言、不新增依赖
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import { createRequire } from 'node:module';
+
+let pass = 0;
+let fail = 0;
+const eq = (name, got, want) => {
+  const okd = JSON.stringify(got) === JSON.stringify(want);
+  if (okd) { pass++; console.log('  ✓ ' + name); }
+  else { fail++; console.log('  ✗ ' + name + '\n      got:  ' + JSON.stringify(got) + '\n      want: ' + JSON.stringify(want)); }
+};
+const ok = (name, cond, extra) => {
+  if (cond) { pass++; console.log('  ✓ ' + name + (extra ? '  → ' + extra : '')); }
+  else { fail++; console.log('  ✗ ' + name + (extra ? '  → ' + extra : '')); }
+};
+
+// ── 沙箱装载器（纯函数层只给 console；宿主层另给 chrome / PAGE / URL / 定时器）──
+async function loadSandbox(files, extra) {
+  const sandbox = Object.assign({ console }, extra || {});
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  for (const f of files) vm.runInContext(await readFile(f, 'utf8'), sandbox);
+  return sandbox;
+}
+
+const pure = await loadSandbox(['lib/notes.js']);
+const N = pure.NOTES;
+if (!N) throw new Error('lib/notes.js 没挂载 g.NOTES');
+
+// ═════════════ [1] normalizeMeta ═════════════
+console.log('\n[1] normalizeMeta（缺省 / 规范化 / tags 去空）');
+{
+  const m = N.normalizeMeta({});
+  eq('缺省值', [m.title, m.author, m.url, m.awemeId, m.type, m.createdAt, m.bytes], ['', '', '', '', '', 0, 0]);
+  ok('tags 缺省是空数组', Array.isArray(m.tags) && m.tags.length === 0);
+  ok('不返回 id/filename/size/content', ['id', 'filename', 'size', 'content'].every((k) => !(k in m)));
+  const m2 = N.normalizeMeta({ title: 'T', author: 'A', url: 'u', awemeId: '123', tags: [' x ', '', ' y ', null], type: 'video', createdAt: 5, bytes: 9 });
+  eq('字符串字段原样', [m2.title, m2.author, m2.url, m2.awemeId, m2.type], ['T', 'A', 'u', '123', 'video']);
+  eq('tags trim 去空', m2.tags, ['x', 'y']);
+  eq('createdAt / bytes 数值', [m2.createdAt, m2.bytes], [5, 9]);
+  ok('tags 非数组按 []', N.normalizeMeta({ tags: 'x' }).tags.length === 0);
+  ok('非对象入参不炸', N.normalizeMeta(null).title === '' && N.normalizeMeta(undefined).tags.length === 0);
+  eq('createdAt 非数值按 0', N.normalizeMeta({ createdAt: 'abc' }).createdAt, 0);
+}
+
+// ═════════════ [2] searchNotes ═════════════
+console.log('\n[2] searchNotes（四字段 / 大小写 / 空查询 / 无命中 / 非数组）');
+{
+  const list = [
+    { id: 'a', title: 'Alpha', author: 'Bob', tags: ['x'], url: 'https://z.com', createdAt: 2 },
+    { id: 'b', title: 'beta', author: 'Amy', tags: ['Y'], url: 'https://a.com', createdAt: 1 },
+  ];
+  eq('空查询返回全部', N.searchNotes(list, '').length, 2);
+  ok('空查询是浅拷贝（不改原数组）', N.searchNotes(list, '').length === 2 && list.length === 2);
+  eq('标题大小写不敏感', N.searchNotes(list, 'ALPHA').map((e) => e.id), ['a']);
+  eq('作者匹配', N.searchNotes(list, 'amy').map((e) => e.id), ['b']);
+  eq('标签匹配（join 空格）', N.searchNotes(list, 'y').map((e) => e.id), ['b']);
+  eq('链接匹配', N.searchNotes(list, 'z.com').map((e) => e.id), ['a']);
+  eq('无命中', N.searchNotes(list, 'zzz'), []);
+  eq('非数组', N.searchNotes(null, 'x'), []);
+  eq('首尾空白不算查询词', N.searchNotes(list, '   ').length, 2);
+}
+
+// ═════════════ [3] sortNotes ═════════════
+console.log('\n[3] sortNotes（newest / oldest / title / 非法回落 / 不原地改）');
+{
+  const list = [
+    { id: 'a', title: 'Alpha', createdAt: 2 },
+    { id: 'b', title: 'beta', createdAt: 1 },
+    { id: 'c', title: 'Gamma' },
+  ];
+  const snapshot = list.map((e) => e.id);
+  eq('newest（createdAt 降序，缺省 0 排后）', N.sortNotes(list, 'newest').map((e) => e.id), ['a', 'b', 'c']);
+  eq('oldest（升序）', N.sortNotes(list, 'oldest').map((e) => e.id), ['c', 'b', 'a']);
+  eq('title（localeCompare）', N.sortNotes(list, 'title').map((e) => e.id), ['a', 'b', 'c']);
+  eq('非法 by 回落 newest', N.sortNotes(list, 'bogus').map((e) => e.id), ['a', 'b', 'c']);
+  eq('不改原数组', list.map((e) => e.id), snapshot);
+  ok('返回的是新数组', N.sortNotes(list, 'newest') !== list);
+  eq('非数组', N.sortNotes(null, 'newest'), []);
+}
+
+// ═════════════ [4] sanitizeId ═════════════
+console.log('\n[4] sanitizeId（非法字符 / 限长 / 空回退）');
+{
+  const bad = N.sanitizeId('a<b>c:d/e\\f|g?h*i');
+  ok('非法字符被替换', !/[<>:"/\\|?*]/.test(bad), bad);
+  eq('连续分隔符折叠', N.sanitizeId('a///b'), 'a-b');
+  eq('点号保留', N.sanitizeId('a.b.md'), 'a.b.md');
+  eq('限长 ≤120', N.sanitizeId('x'.repeat(500)).length, 120);
+  eq('空白回退 note', N.sanitizeId('   '), 'note');
+  eq('非字符串入参', N.sanitizeId(null), 'note');
+  eq('中文保留', N.sanitizeId('我的笔记'), '我的笔记');
+}
+
+// ═════════════ [5] entryFrom ═════════════
+console.log('\n[5] entryFrom（id / size / bytes / 字段合并 / 无 meta）');
+{
+  const e = N.entryFrom('我的 笔记.md', '你好', { title: 'T', author: 'A', awemeId: '7300000000000000001', createdAt: 7, bytes: 999 });
+  eq('id 用 awemeId 清洗', e.id, N.sanitizeId('7300000000000000001'));
+  eq('size = 字符数', e.size, 2);
+  eq('bytes = UTF-8 字节数（覆盖 meta.bytes）', e.bytes, 6);
+  eq('filename 原样', e.filename, '我的 笔记.md');
+  ok('元信息合并', e.title === 'T' && e.author === 'A' && e.createdAt === 7);
+  ok('content 与 contentOmitted', e.content === '你好' && e.contentOmitted === false);
+  const e2 = N.entryFrom('a.md', 'x');
+  eq('无 meta 时 id 用 filename', e2.id, N.sanitizeId('a.md'));
+  eq('filename 缺省 note.md', N.entryFrom('', 'x').filename, 'note.md');
+  ok('content 非字符串归一为空串', N.entryFrom('a.md', null).content === '');
+  const omitted = N.entryFrom('a.md', '', { contentOmitted: true });
+  ok('显式 contentOmitted:true 透传（超 5MB 降级）', omitted.contentOmitted === true && omitted.content === '');
+
+  // AC1 双形态：module.exports 与 g.NOTES 同一套函数
+  const require = createRequire(import.meta.url);
+  const RN = require('../lib/notes.js');
+  const names = ['normalizeMeta', 'searchNotes', 'sortNotes', 'sanitizeId', 'entryFrom'];
+  ok('module.exports 五个函数齐全', names.every((k) => typeof RN[k] === 'function'));
+  eq('module.exports 导出键恰为 5 个', Object.keys(RN).sort(), names.slice().sort());
+}
+
+// ═════════════ [6] store（createStore + 内存适配器）═════════════
+console.log('\n[6] store：put/get/list/remove/clear/覆盖写/超限/无 id/无环境');
+{
+  const require = createRequire(import.meta.url);
+  const NS = require('../lib/notes-store.js');
+  const map = new Map();
+  const adapter = {
+    put: async (e) => { map.set(e.id, e); },
+    get: async (id) => map.get(id) || null,
+    list: async () => [...map.values()],
+    remove: async (id) => { map.delete(id); },
+    clear: async () => { map.clear(); },
+  };
+  const st = NS.createStore(adapter);
+  await st.put({ id: 'a', content: 'hi', createdAt: 1 });
+  eq('put / get', (await st.get('a')).content, 'hi');
+  await st.put({ id: 'a', content: 'yo', createdAt: 1 });
+  eq('同 id 覆盖写', (await st.get('a')).content, 'yo');
+  await st.put({ id: 'b', content: 'b', createdAt: 2 });
+  eq('list 按 createdAt 降序', (await st.list()).map((e) => e.id), ['b', 'a']);
+  await st.remove('a');
+  eq('remove 后 get → null', await st.get('a'), null);
+  await st.clear();
+  eq('clear 后 list 空', (await st.list()).length, 0);
+  eq('get 不存在 → null', await st.get('nope'), null);
+
+  let tooBig = null;
+  try { await st.put({ id: 'big', content: 'x'.repeat(5 * 1024 * 1024 + 1) }); } catch (e) { tooBig = e; }
+  ok('超限拒绝且中文可归因', !!tooBig && /过大/.test(tooBig.message) && /5\s*MB/.test(tooBig.message), tooBig && tooBig.message);
+  eq('超限错误 code', tooBig && tooBig.code, 'NOTES_TOO_LARGE');
+  ok('超限按 UTF-8 字节（中文 3 字节/字）', await (async () => {
+    const s2 = NS.createStore(adapter);
+    try { await s2.put({ id: 'cn', content: '中'.repeat(Math.floor(5 * 1024 * 1024 / 3) + 1) }); return false; } catch (e) { return e.code === 'NOTES_TOO_LARGE'; }
+  })());
+
+  let noId = '';
+  try { await NS.createStore(adapter).put({ content: 'x' }); } catch (e) { noId = e.message; }
+  ok('空 id 中文报错', /id/i.test(noId) || /标识/.test(noId), noId);
+
+  const noEnv = NS.idbAdapter(() => undefined);
+  let envErr = '';
+  try { await noEnv.put({ id: 'a' }); } catch (e) { envErr = e.message; }
+  ok('无 indexedDB → 中文错误', /IndexedDB/.test(envErr), envErr);
+
+  ok('默认实例导出 5 个方法', ['put', 'get', 'list', 'remove', 'clear'].every((k) => typeof NS[k] === 'function'));
+  ok('常量与 spec 一致', NS.DB_NAME === 'dsh-notes' && NS.STORE_NAME === 'notes' && NS.VERSION === 1 && NS.MAX_CONTENT_BYTES === 5 * 1024 * 1024);
+}
+
+// ═════════════ [7] host 接线 + 3 个工具 ═════════════
+console.log('\n[7] host 接线：自动入库 / 失败降级 / 条件注册 / note_* 工具');
+const CHROME_STUB = {}; // 保存链路与笔记工具不碰 chrome，空对象足够
+const HOST_ENV = { chrome: CHROME_STUB, PAGE: {}, URL, setTimeout, clearTimeout, AbortController };
+
+function makeStoreStub(rows) {
+  const map = new Map((rows || []).map((r) => [r.id, r]));
+  const stub = {
+    removed: [],
+    put: async (e) => { map.set(e.id, e); },
+    get: async (id) => map.get(id) || null,
+    list: async () => [...map.values()],
+    remove: async (id) => { stub.removed.push(id); map.delete(id); },
+    clear: async () => { map.clear(); },
+  };
+  return stub;
+}
+
+{
+  // 17 基线：只载 host-chrome（既有 dev/test-host.mjs 的口径）
+  const base = await loadSandbox(['lib/host-chrome.js'], HOST_ENV);
+  const baseHost = base.CHROME_HOST.makeHost({});
+  eq('[7] 不加载笔记库时工具总数 17', baseHost.tools.length, 17);
+  ok('[7] 不加载笔记库时没有 note_*', !baseHost.tools.some((t) => String(t.name).indexOf('note_') === 0));
+}
+{
+  // 完整装载：douyin → notes → notes-store → host-chrome（顺序即 sidepanel.html 的顺序）
+  const full = await loadSandbox(['lib/douyin.js', 'lib/notes.js', 'lib/notes-store.js', 'lib/host-chrome.js'], HOST_ENV);
+  const order = [];
+  const puts = [];
+  const saves = [];
+  const store = makeStoreStub([]);
+  store.put = async (e) => { order.push('put'); puts.push(e); };
+  full.NOTES_STORE = store;
+  const host = full.CHROME_HOST.makeHost({ saveNote: (t, f, m) => { order.push('save'); saves.push({ t, f, m }); } });
+
+  const tool = (n) => host.tools.find((t) => t.name === n);
+  ok('[7] 载入两库后 save_note 与 note_* 并存',
+    !!tool('save_note') && !!tool('note_list') && !!tool('note_get') && !!tool('note_delete'));
+  eq('[7] 载入两库后工具数 = 22（含 douyin）+ 3', host.tools.length, 25);
+
+  const out = await tool('save_note').run({ filename: 'a.md', content: 'hello' });
+  ok('[7] save_note 成功且无「未入库」后缀', out.split('\n')[0] === '已保存笔记：a.md', out.split('\n')[0]);
+  eq('[7] 下载先于入库', order, ['save', 'put']);
+  eq('[7] 入库正文', puts[0].content, 'hello');
+  eq('[7] 入库 id（filename 派生）', puts[0].id, full.NOTES.sanitizeId('a.md'));
+  eq('[7] 入库元信息（去 .md 标题 / generic / createdAt）', [puts[0].title, puts[0].type], ['a', 'generic']);
+  ok('[7] createdAt 由 nowFn 注入', puts[0].createdAt > 0);
+}
+{
+  // 入库失败：下载仍发生，结果行带中文原因
+  const full = await loadSandbox(['lib/douyin.js', 'lib/notes.js', 'lib/notes-store.js', 'lib/host-chrome.js'], HOST_ENV);
+  let saves = 0;
+  const bad = makeStoreStub([]);
+  bad.put = async () => { throw new Error('磁盘配额不足'); };
+  full.NOTES_STORE = bad;
+  const host = full.CHROME_HOST.makeHost({ saveNote: () => { saves++; } });
+  const out = await host.tools.find((t) => t.name === 'save_note').run({ filename: 'b.md', content: 'x' });
+  ok('[7] 入库失败只加后缀', out.split('\n')[0].indexOf('（未入库：磁盘配额不足）') >= 0, out.split('\n')[0]);
+  eq('[7] 入库失败不影响下载', saves, 1);
+}
+{
+  // 超 5MB：降级为元信息，并在结果里说明
+  const full = await loadSandbox(['lib/douyin.js', 'lib/notes.js', 'lib/notes-store.js', 'lib/host-chrome.js'], HOST_ENV);
+  const puts = [];
+  const store = makeStoreStub([]);
+  store.put = async (e) => {
+    if (e.contentOmitted && e.content === '') { puts.push(e); return; }
+    const err = new Error('笔记内容过大：1 字节（单条上限 5 MB）');
+    err.code = 'NOTES_TOO_LARGE';
+    throw err;
+  };
+  full.NOTES_STORE = store;
+  const host = full.CHROME_HOST.makeHost({ saveNote: () => {} });
+  const out = await host.tools.find((t) => t.name === 'save_note').run({ filename: 'big.md', content: '正文' });
+  ok('[7] 超限降级为元信息', out.split('\n')[0].indexOf('（已存元信息：正文 6 超过 5 MB）') >= 0, out.split('\n')[0]);
+  ok('[7] 元信息条目 contentOmitted', puts.length === 1 && puts[0].contentOmitted === true && puts[0].content === '');
+}
+{
+  // 旧宿主（两个笔记库都没加载）：save_note 输出与旧版逐字节一致（I3），且没有 note_*
+  const lean = await loadSandbox(['lib/douyin.js', 'lib/host-chrome.js'], HOST_ENV);
+  let saves = 0;
+  const host = lean.CHROME_HOST.makeHost({ saveNote: () => { saves++; } });
+  const out = await host.tools.find((t) => t.name === 'save_note').run({ filename: 'c.md', content: 'hi' });
+  eq('[7] 库缺失时输出与旧版逐字节一致', out, '已保存笔记：c.md');
+  eq('[7] 库缺失仍下载', saves, 1);
+  eq('[7] 库缺失工具数 22（含 douyin，无 note_*）', host.tools.length, 22);
+}
+{
+  // 只加载了一半（有 notes.js、缺 notes-store.js）：明确告知「笔记库未加载」
+  const half = await loadSandbox(['lib/douyin.js', 'lib/notes.js', 'lib/host-chrome.js'], HOST_ENV);
+  const host = half.CHROME_HOST.makeHost({ saveNote: () => {} });
+  const out = await host.tools.find((t) => t.name === 'save_note').run({ filename: 'd.md', content: 'hi' });
+  ok('[7] 半加载 → 未入库：笔记库未加载', out.split('\n')[0].indexOf('（未入库：笔记库未加载）') >= 0, out.split('\n')[0]);
+}
+{
+  // note_list / note_get / note_delete
+  const full = await loadSandbox(['lib/douyin.js', 'lib/notes.js', 'lib/notes-store.js', 'lib/host-chrome.js'], HOST_ENV);
+  const rows = [
+    { id: 'n1', title: '番茄学习法', author: '张三', createdAt: 1700000000000, bytes: 2048, size: 1000, tags: ['学习'], content: 'x'.repeat(17000) },
+    { id: 'n2', title: 'DeepSeek 笔记', author: '李四', createdAt: 1600000000000, bytes: 300, size: 300, tags: [], content: '短正文' },
+  ];
+  const store = makeStoreStub(rows);
+  full.NOTES_STORE = store;
+  const host = full.CHROME_HOST.makeHost({ saveNote: () => {} });
+  const tool = (n) => host.tools.find((t) => t.name === n);
+
+  const listed = await tool('note_list').run({});
+  ok('[7] note_list 标题', listed.indexOf('番茄学习法') >= 0);
+  ok('[7] note_list 作者', listed.indexOf('张三') >= 0);
+  ok('[7] note_list 可复制 id', listed.indexOf('[n1]') >= 0);
+  ok('[7] note_list 大小', listed.indexOf('大小：2.0 KB') >= 0);
+  ok('[7] note_list newest 排序', listed.indexOf('[n1]') < listed.indexOf('[n2]'));
+  const limited = await tool('note_list').run({ limit: 1 });
+  ok('[7] note_list limit 生效', limited.indexOf('[n1]') >= 0 && limited.indexOf('[n2]') < 0 && limited.indexOf('还有 1 条') >= 0);
+  const searched = await tool('note_list').run({ query: '李四' });
+  ok('[7] note_list query 搜索', searched.indexOf('[n2]') >= 0 && searched.indexOf('[n1]') < 0);
+  const noHit = await tool('note_list').run({ query: 'zzz' });
+  ok('[7] note_list 无命中中文', noHit.indexOf('没有匹配「zzz」') >= 0, noHit);
+
+  const got = await tool('note_get').run({ id: 'n1' });
+  ok('[7] note_get 头 + 续读提示', got.indexOf('共 17000 字') >= 0 && got.indexOf('本段 0–8000') >= 0 && got.indexOf('继续传 offset=8000') >= 0);
+  ok('[7] note_get 每段 ≤8000 字', got.indexOf('x'.repeat(8000)) >= 0 && got.indexOf('x'.repeat(8001)) < 0);
+  const got2 = await tool('note_get').run({ id: 'n1', offset: 8000 });
+  ok('[7] note_get offset 分段', got2.indexOf('本段 8000–16000') >= 0);
+  const gotEnd = await tool('note_get').run({ id: 'n1', offset: 16000 });
+  ok('[7] note_get 末尾提示', gotEnd.indexOf('已到末尾') >= 0 && gotEnd.indexOf('x'.repeat(1000)) >= 0);
+  let miss = '';
+  try { await tool('note_get').run({ id: 'nope' }); } catch (e) { miss = e.message; }
+  ok('[7] note_get 不存在 → 中文报错', /没有 id/.test(miss), miss);
+
+  const del = await tool('note_delete').run({ id: 'n2' });
+  ok('[7] note_delete 固定文案', del.indexOf('文件仍在下载目录，需要手动删除') >= 0, del);
+  eq('[7] note_delete 调 remove', store.removed, ['n2']);
+  let delMiss = '';
+  try { await tool('note_delete').run({ id: 'nope' }); } catch (e) { delMiss = e.message; }
+  ok('[7] note_delete 不存在 → 中文报错', /没有 id/.test(delMiss));
+}
+
+console.log(`\n结果：${pass} 通过，${fail} 失败`);
+if (fail) process.exit(1);

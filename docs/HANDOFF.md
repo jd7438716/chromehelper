@@ -10,7 +10,7 @@
 
 ## 接手先看这 5 行
 
-- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：1254 单测 / 57 页面断言 / 33+17+27+40 四套 E2E
+- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：1345 单测（含笔记库 91） / 57 页面断言 / 33+17+27+40 四套 E2E
 - 想改东西：先读 **第 4 节铁律**（6 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
 - 改完验证：`第 6 节` 四套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
 - 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
@@ -38,7 +38,7 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（纯逻辑十套，全部应绿：19 + 27 + 31 + 51 + 80 + 105 + 341 + 151 + 242 + 207 = 1254）
+# 4. 验证没坏（纯逻辑十一套，全部应绿：19 + 27 + 31 + 51 + 80 + 105 + 341 + 151 + 242 + 207 + 91 = 1345）
 node dev/test-compact.mjs    # 19
 node dev/test-skills.mjs     # 27（新增 douyin-to-markdown 多一条解析断言）
 node dev/test-sessions.mjs   # 31
@@ -49,6 +49,7 @@ node dev/test-douyin.mjs     # 341（抖音：链接 / 短链 / 分享口令 / �
 node dev/test-douyin-page.mjs # 151（抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 无 SSR 时可见 DOM 富提取 / 封面白名单（含 og:image）/ 作者排除 self / 统计 DOM 解析 / 回复 isReply / 评论默认 30）
 node dev/test-douyin-collection.mjs # 242（收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成）
 node dev/test-douyin-transcript.mjs # 207（逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败分支 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与 5MB 体积 / 图片内嵌与 4MB 预算）
+node dev/test-notes.mjs     # 91（笔记库：纯函数 / 存储层（内存适配器）/ 宿主自动入库与 note_list·note_get·note_delete）
 ```
 
 真浏览器端到端见第 6 节（需要额外起 Edge 实例）。
@@ -263,6 +264,22 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 默认 **auto**（未传 `transcript`：配了 token 就转写，没配则 0 请求 + 正文提醒）；`false` 强制关、`true` 强制开。
 失败语义覆盖 401 / 429 / 5xx / 超时 / 没拿到播放地址 / 0 段，文案笔记一律照常产出。brief 证据：真实样本 34 段 / `elapsed≈30009ms`；
 本仓测试全部用桩（不联网），**真机带 token 的端到端没有验证**。
+
+### 3.2 笔记库（IndexedDB）
+
+每次保存笔记（`video_note` / `save_note` / `douyin_note` / `douyin_collection`）成功后，同一份 Markdown 与元信息
+会自动写入侧栏同源的 **IndexedDB：数据库 `dsh-notes`、对象仓库 `notes`（keyPath `id`）**。本机保存，**不上传、不联网**，
+库里不存 token / cookie。同一 id（抖音作品优先用 awemeId，否则文件名）再保存 = 覆盖写，不堆重复条目。
+
+- 打开方式：侧栏顶栏 **📚**；可按标题 / 作者 / 标签 / 链接搜索，点条目预览正文，四个操作：复制 / 重新下载 / 删除 / 关闭。
+- 单条正文上限 **5 MB**（UTF-8 字节，与 `save_note` 同口径）；超限的笔记只存元信息（`contentOmitted: true`），
+  列表里仍可搜到，但复制 / 重新下载会禁用。
+- **删除只删索引**：下载目录里的 `.md` 文件仍在，需要**手动删除**。
+- **清空浏览器站点数据会丢索引**：文件还在下载目录，但笔记库查不到（无法从索引恢复）。
+- 工具（条件注册，`lib/notes.js` + `lib/notes-store.js` 都加载才出现）：`note_list` / `note_get`（每段 ≤8000 字，`offset` 续读）/ `note_delete`；
+  不加载这两个库时工具数仍是 17（既有回归断言）。
+- 入库失败**不影响下载**：下载先发生，入库异常只在工具结果行追加「（未入库：<原因>）」。
+- 测试：`node dev/test-notes.mjs`（纯函数 + 存储层内存适配器 + 宿主接线，91 项）。
 
 ---
 
@@ -517,6 +534,7 @@ node dev/test-douyin.mjs    # 341 项：抖音纯函数层（链接 / 归一 / �
 node dev/test-douyin-page.mjs # 151 项：抖音页面注入层（含可见 DOM 富提取与身份门 / 作者排除 self / 统计 DOM 解析 / 封面白名单（含 og:image）/ 回复 isReply / 评论默认 30 / 只读静态断言）
 node dev/test-douyin-collection.mjs # 242 项：收藏夹/合集批量（纯函数 / 假 DOM / 宿主桩）
 node dev/test-douyin-transcript.mjs # 207 项：逐字稿 + save_note + embedImages（未配置 / 错误映射 / 轮询 / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / auto 三态 / 地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与 5MB / 4MB 内嵌预算）
+node dev/test-notes.mjs     # 91 项：笔记库纯函数 / 存储层（内存适配器）/ 宿主自动入库与 note_list·note_get·note_delete
 ```
 
 ### 6.2 页面能力（改 page-fns.js 必跑）
@@ -578,15 +596,17 @@ taskkill /PID <pid> /T /F
 ## 7. 当前状态快照
 
 ```
-commit      以 git log -1 为准（工作区：抖音逐字稿 douyin_transcript / douyin_note.transcript + 后端设置项）
-version     0.9.4（未发布；manifest.json 本次不动）
-dist/       25 个文件，约 444 KB（454122 字节；含 icons/ 四张图）
-工具数      17（不加载 lib/douyin.js，dev/test-host.mjs 锁）/ 22（DOUYIN 载入后：+ douyin_info / douyin_note / douyin_collection / douyin_transcript / save_note）
-测试        19 + 27 + 31 + 51 + 80 + 105 + 341 + 151 + 242 + 207 = 1254 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
+commit      以 git log -1 为准（工作区：抖音逐字稿 douyin_transcript / douyin_note.transcript + 后端设置项 + 侧栏笔记库）
+version     0.9.4（未发布；manifest.json 本次不动。笔记库为向后兼容新增，**候选 0.9.5**，发版时统一 bump）
+dist/       27 个文件，约 501 KB（513506 字节；含 icons/ 四张图与 notes.js / notes-store.js）
+工具数      17（不加载 lib/douyin.js，dev/test-host.mjs 锁）/ 22（DOUYIN 载入后：+ douyin_info / douyin_note / douyin_collection / douyin_transcript / save_note）/ 25（再加载笔记库两库：+ note_list / note_get / note_delete）
+测试        19 + 27 + 31 + 51 + 80 + 105 + 341 + 151 + 242 + 207 + 91 = 1345 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
             （逐字稿只用桩，不联网；真机带 token 的端到端未验证）
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。
+
+<!-- std: STD-110 | SemVer 2.0.0（兼容语义）| 向后兼容新增不 bump manifest，只在文档标注候选版本 0.9.5 -->
 
 **测试用的 Edge 实例是临时的**：`dev/start-edge.ps1` 默认 `--user-data-dir=%TEMP%\dsh-e2e-profile`，
 跑完应该 `taskkill` 掉。日常使用的是 Chrome 里加载的 `dist/`，两者互不影响。
