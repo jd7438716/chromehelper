@@ -127,9 +127,10 @@ async function runTool(env, name, input, ctx) {
 console.log('[0] 契约（工具注册 / schema 形状）');
 {
   const env = loadHost();
-  eq('DOUYIN 载入后工具数 22（21 + save_note）', env.host.tools.length, 22);
+  // 新增 douyin_ocr（AC1）：22 → 23（21 + save_note + douyin_ocr）；工具名集合同步加 douyin_ocr
+  eq('DOUYIN 载入后工具数 23（22 + douyin_ocr）', env.host.tools.length, 23);
   const names = env.host.tools.filter((x) => /^douyin_/.test(x.name)).map((x) => x.name).sort();
-  eq('抖音工具集', names, ['douyin_collection', 'douyin_info', 'douyin_note', 'douyin_transcript']);
+  eq('抖音工具集', names, ['douyin_collection', 'douyin_info', 'douyin_note', 'douyin_ocr', 'douyin_transcript']);
   // AC1/AC2：save_note 与抖音工具同一闸门；schema 形状锁定
   ok('save_note 在工具名单内', env.host.tools.some((x) => x.name === 'save_note'));
   const sn = (env.tool('save_note') || {}).input_schema || {};

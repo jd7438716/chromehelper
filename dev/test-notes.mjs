@@ -212,7 +212,7 @@ function makeStoreStub(rows) {
   const tool = (n) => host.tools.find((t) => t.name === n);
   ok('[7] 载入两库后 save_note 与 note_* 并存',
     !!tool('save_note') && !!tool('note_list') && !!tool('note_get') && !!tool('note_delete'));
-  eq('[7] 载入两库后工具数 = 22（含 douyin）+ 3', host.tools.length, 25);
+  eq('[7] 载入两库后工具数 = 23（含 douyin，新增 douyin_ocr（AC1））+ 3', host.tools.length, 26);
 
   const out = await tool('save_note').run({ filename: 'a.md', content: 'hello' });
   ok('[7] save_note 成功且无「未入库」后缀', out.split('\n')[0] === '已保存笔记：a.md', out.split('\n')[0]);
@@ -259,7 +259,7 @@ function makeStoreStub(rows) {
   const out = await host.tools.find((t) => t.name === 'save_note').run({ filename: 'c.md', content: 'hi' });
   eq('[7] 库缺失时输出与旧版逐字节一致', out, '已保存笔记：c.md');
   eq('[7] 库缺失仍下载', saves, 1);
-  eq('[7] 库缺失工具数 22（含 douyin，无 note_*）', host.tools.length, 22);
+  eq('[7] 库缺失工具数 23（含 douyin 与 douyin_ocr（AC1），无 note_*）', host.tools.length, 23);
 }
 {
   // 只加载了一半（有 notes.js、缺 notes-store.js）：明确告知「笔记库未加载」
