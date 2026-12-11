@@ -334,5 +334,334 @@ console.log('\n[9] 与页面函数的一致性：pickTrack 能直接吃 youtubeP
   eq('中文轨道的 baseUrl 原样可用', picked.track.baseUrl, 'https://x/2');
 }
 
+// std: STD-005 | OWASP ASVS 4.0.3 V5 | 白名单按点分段后缀判定，禁 indexOf；三态只认 === true/false
+// std: STD-007 | PIPL 2021 | 未配置 = 零外发（transcriptPlan/ocrPlan 的 unconfigured 分支）
+// std: STD-004 | RFC 2119/8174 | 反向断言：失败文案不得把失败说成缺内容
+console.log('\n[10] pickMedia / 直链白名单 / identityOk / clampFrames');
+{
+  const A = (url, mime, bitrate, itag) => ({ url, mimeType: mime, bitrate: bitrate, itag: itag || 140 });
+  const Vd = (url, itag, height, bitrate) => ({ url, mimeType: 'video/mp4; codecs="avc1"', itag: itag, height: height, width: 0, bitrate: bitrate || 0 });
+  const G = 'https://rr1---sn-x.googlevideo.com/videoplayback?x=1';
+
+  // 音频：audio/mp4 优先，同档 bitrate 降序
+  const m1 = V.pickMedia([
+    A(G + '&a1', 'audio/webm; codecs="opus"', 48000, 251),
+    A(G + '&a2', 'audio/mp4; codecs="mp4a"', 64000, 139),
+    A(G + '&a3', 'audio/mp4; codecs="mp4a"', 128000, 140),
+    Vd(G + '&v1', 18, 360, 551000),
+  ]);
+  ok('音频选 audio/mp4 且 bitrate 最高', m1.ok === true && m1.audio.bitrate === 128000 && /audio\/mp4/.test(m1.audio.mimeType));
+  eq('选中项带全 url/mimeType/itag/bitrate', [typeof m1.audio.url, m1.audio.itag, m1.audio.bitrate], ['string', 140, 128000]);
+
+  const webmOnly = V.pickMedia([A(G + '&a1', 'audio/webm', 32000, 251), Vd(G + '&v1', 18, 360, 1)]);
+  ok('只有 audio/webm 时也能选（reason 为空）', webmOnly.ok === true && /audio\/webm/.test(webmOnly.audio.mimeType) && webmOnly.reason === '');
+
+  // 视频：itag=18 优先；去掉 18 后选最大 height；同 height 取 bitrate 大者
+  const m2 = V.pickMedia([
+    A(G + '&a', 'audio/mp4', 128000),
+    Vd(G + '&v137', 137, 1080, 4000000),
+    Vd(G + '&v18', 18, 360, 551000),
+  ]);
+  eq('有 itag=18 时优先选 18（即使分辨率低）', m2.video.itag, 18);
+  const m3 = V.pickMedia([A(G + '&a', 'audio/mp4', 128000), Vd(G + '&v137', 137, 1080, 4000000), Vd(G + '&v136', 136, 720, 2000000)]);
+  eq('没有 18 时选 height 最大的', m3.video.itag, 137);
+  const m4 = V.pickMedia([
+    A(G + '&a', 'audio/mp4', 128000),
+    Vd(G + '&v1', 136, 720, 2000000),
+    Vd(G + '&v2', 247, 720, 3000000),
+  ]);
+  eq('同 height 取 bitrate 大者', [m4.video.itag, m4.video.bitrate], [247, 3000000]);
+
+  // 白名单（点分段后缀，禁 indexOf）
+  ok('googlevideo 子域直链放行', V.isAllowedMediaUrl(G) === true);
+  ok('googlevideo.com.evil.example 拒绝', V.isAllowedMediaUrl('https://googlevideo.com.evil.example/v') === false);
+  ok('路径里含 googlevideo.com 的外域拒绝', V.isAllowedMediaUrl('https://evil.example/googlevideo.com/v') === false);
+  ok('http 直链拒绝', V.isAllowedMediaUrl('http://rr1---sn-x.googlevideo.com/v') === false);
+  ok('blob: 拒绝', V.isAllowedMediaUrl('blob:https://www.youtube.com/x') === false);
+  ok('data: 拒绝', V.isAllowedMediaUrl('data:video/mp4;base64,AAAA') === false);
+  ok('空 / null 拒绝', V.isAllowedMediaUrl('') === false && V.isAllowedMediaUrl(null) === false);
+
+  // 失败原因
+  const allBlocked = V.pickMedia([Vd('https://evil.example/v', 18, 360, 1), A('https://evil.example/a', 'audio/mp4', 1)]);
+  eq('全部被白名单拒绝 → blocked-domain', [allBlocked.ok, allBlocked.reason], [false, 'blocked-domain']);
+  eq('只有视频没有音频 → no-audio', V.pickMedia([Vd(G + '&v', 18, 360, 1)]).reason, 'no-audio');
+  eq('只有音频没有视频 → no-video', V.pickMedia([A(G + '&a', 'audio/mp4', 1)]).reason, 'no-video');
+  eq('非数组 → 缺音频', V.pickMedia(null).reason, 'no-audio');
+
+  // identityOk
+  ok('同一 id 判 true', V.identityOk(ID, ID) === true);
+  ok('不同 id 判 false', V.identityOk('aaaaaaaaaaa', 'bbbbbbbbbbb') === false);
+  ok('非 11 位 / 空 → false', V.identityOk('short', ID) === false && V.identityOk('', '') === false && V.identityOk(null, ID) === false);
+
+  // clampFrames（禁 Number(x)||默认：0 是合法值，被夹成 1）
+  eq('0 → 1', V.clampFrames(0), 1);
+  eq('999 → 80', V.clampFrames(999), 80);
+  eq("'abc' → 40", V.clampFrames('abc'), 40);
+  eq('undefined → 40', V.clampFrames(undefined), 40);
+  eq('null → 40', V.clampFrames(null), 40);
+  eq("'12' → 12", V.clampFrames('12'), 12);
+  eq('浮点取整 40.9 → 40', V.clampFrames(40.9), 40);
+}
+
+console.log('\n[11] transcriptPlan / ocrPlan：字幕优先 + 严格三态');
+{
+  const cap = V.transcriptPlan(undefined, true, false);
+  eq('有字幕时永远用字幕（即使传 true）', [V.transcriptPlan(true, true, false).source, cap.source], ['caption', 'caption']);
+  eq('有字幕 → requested:false（零请求）', [cap.requested, cap.unconfigured], [false, false]);
+  eq('无字幕 + auto + 已配置 → asr', [V.transcriptPlan(undefined, false, true).source, V.transcriptPlan(undefined, false, true).requested], ['asr', true]);
+  eq('无字幕 + auto + 未配置 → none + unconfigured', [V.transcriptPlan(undefined, false, false).source, V.transcriptPlan(undefined, false, false).unconfigured], ['none', true]);
+  eq('无字幕 + true → asr（未配置时由宿主报原因）', V.transcriptPlan(true, false, false).source, 'asr');
+  eq('无字幕 + false → none（零请求）', [V.transcriptPlan(false, false, true).source, V.transcriptPlan(false, false, true).requested], ['none', false]);
+  // 脏值一律 auto（严格 === true/false）
+  eq('"false" 按 auto（未配置 → unconfigured）', V.transcriptPlan('false', false, false).unconfigured, true);
+  eq('1 按 auto（已配置 → asr）', V.transcriptPlan(1, false, true).source, 'asr');
+  eq('0 按 auto（已配置 → asr）', V.transcriptPlan(0, false, true).source, 'asr');
+  eq('null 按 auto（未配置 → none）', V.transcriptPlan(null, false, false).source, 'none');
+  eq('{} 按 auto（已配置 → asr）', V.transcriptPlan({}, false, true).source, 'asr');
+
+  const o1 = V.ocrPlan(undefined, true);
+  eq('ocr auto + 已配置 → requested', [o1.mode, o1.requested, o1.unconfigured], ['auto', true, false]);
+  const o2 = V.ocrPlan(undefined, false);
+  eq('ocr auto + 未配置 → 提醒且零请求', [o2.mode, o2.requested, o2.unconfigured], ['auto', false, true]);
+  eq('ocr true 未配置 → 强制开', [V.ocrPlan(true, false).mode, V.ocrPlan(true, false).requested], ['on', true]);
+  eq('ocr false → 强制关', [V.ocrPlan(false, true).mode, V.ocrPlan(false, true).requested], ['off', false]);
+  eq('ocr "false" 按 auto', V.ocrPlan('false', true).mode, 'auto');
+}
+
+console.log('\n[12] mapBackendError / errorText：全表 + 反向断言');
+{
+  const has = (kind, status, needle) => V.mapBackendError(kind, status, '').includes(needle);
+  ok('401 → 后端认证失败（401）', has('transcribe', 401, '后端认证失败（401）'));
+  ok('429 → 后端限流（429）', has('transcribe', 429, '后端限流（429）'));
+  ok('500/502 → 后端出错（5xx）', has('transcribe', 500, '后端出错（5xx）') && has('transcribe', 502, '后端出错（5xx）'));
+  ok('0 → 连不上后端', has('transcribe', 0, '连不上后端'));
+  ok('timeout → 转写超时', has('transcribe', 'timeout', '转写超时'));
+
+  const ip = 'YouTube 直链可能绑定 IP，服务端取流失败';
+  ok('400/403/404/410/422 → 直链绑 IP 归因', [400, 403, 404, 410, 422].every((s) => has('transcribe', s, ip)));
+  ok('403 额外提示 token', has('transcribe', 403, 'token'));
+  ok('job failed → 直链绑 IP 归因', has('transcribe', 'job-failed', ip) && has('ocr', 'job-failed', ip));
+
+  ok('ocr 404/405/501 → 后端未提供画面 OCR', [404, 405, 501].every((s) => has('ocr', s, '后端未提供画面 OCR')));
+  ok('ocr 401 独立（不是转写认证文案）', has('ocr', 401, '画面 OCR 认证失败（401）'));
+  ok('ocr 超时用「画面文字超时」而不是「转写超时」', V.mapBackendError('ocr', 'timeout', '').includes('画面文字超时') && !V.mapBackendError('ocr', 'timeout', '').includes('转写超时'));
+  ok('ocr 5xx 独立', has('ocr', 503, '画面 OCR 后端出错（5xx）'));
+
+  ok('transcript-empty 含「不代表视频没有内容」', V.errorText('transcript-empty').includes('不代表视频没有内容'));
+  ok('ocr-empty 含「不代表视频没有内容」', V.errorText('ocr-empty').includes('不代表视频没有内容'));
+  ok('asr-unconfigured 指出配置下一步', V.errorText('asr-unconfigured').includes('还没配置后端') && V.errorText('asr-unconfigured').includes('设置'));
+  ok('backend-unconfigured 含「未配置后端」与 ⚙ 设置', V.errorText('backend-unconfigured').includes('未配置后端') && V.errorText('backend-unconfigured').includes('⚙ 设置'));
+  ok('detail 截断到 200 字', V.mapBackendError('transcribe', 500, 'x'.repeat(300)).length < 400);
+
+  // 反向断言：把所有码 + 所有状态拼起来，不得把失败说成缺内容；旧结论不得再出现
+  const codes = ['mismatch', 'blocked-domain', 'no-audio', 'no-video', 'asr-unconfigured', 'backend-unconfigured', 'backend-url',
+    'transcript-auth', 'transcript-rate', 'transcript-server', 'transcript-network', 'transcript-timeout', 'transcript-failed',
+    'transcript-empty', 'transcript-skipped', 'asr-stream-blocked', 'ocr-stream-blocked', 'ocr-unavailable', 'ocr-auth',
+    'ocr-rate', 'ocr-server', 'ocr-timeout', 'ocr-failed', 'ocr-empty', 'cancelled'];
+  const all = codes.map((c) => V.errorText(c)).join('\n')
+    + [0, 400, 401, 403, 404, 405, 410, 422, 429, 500, 501, 502, 503, 'timeout', 'job-failed']
+      .map((s) => V.mapBackendError('transcribe', s, '') + V.mapBackendError('ocr', s, '')).join('\n');
+  ok('任何文案都不把失败说成「视频没有内容」', !/(?<!不代表)视频没有内容/.test(all));
+  ok('不再出现旧结论「本项目暂不支持」', !all.includes('本项目暂不支持'));
+}
+
+console.log('\n[13] parseChapters / coverUrls / normalizeScreenshots / normalizeSegments');
+{
+  eq('章节：start_time_ms 转秒、非法项丢弃、空标题丢弃',
+    V.parseChapters([{ start_time_ms: 0, title: 'Intro' }, { start: 312, title: 'Demo' }, { start: 'x', title: 'bad' }, { start: 5, title: '' }]),
+    [{ start: 0, title: 'Intro' }, { start: 312, title: 'Demo' }]);
+  eq('章节 title 换行压成单行', V.parseChapters([{ start: 1, title: 'a\n b' }])[0].title, 'a b');
+  eq('章节非数组 → []', V.parseChapters({ chapters: [] }), []);
+  eq('章节 title 截到 200', V.parseChapters([{ start: 1, title: 'x'.repeat(300) }])[0].title.length, 200);
+  eq('章节上限 100 条', V.parseChapters(Array.from({ length: 130 }, (_, i) => ({ start: i, title: 't' + i }))).length, 100);
+
+  eq('封面两个模板精确相等', V.coverUrls(ID), {
+    primary: `https://i.ytimg.com/vi/${ID}/maxresdefault.jpg`,
+    fallback: `https://i.ytimg.com/vi/${ID}/hqdefault.jpg`,
+  });
+  eq('非法 id → 两个空串', V.coverUrls('short'), { primary: '', fallback: '' });
+  eq('空 id → 两个空串', V.coverUrls(''), { primary: '', fallback: '' });
+
+  const shots = V.normalizeScreenshots([
+    { t: 0, url: '/assets/a.jpg' },
+    { t: 3, url: 'https://backend.example/assets/b.jpg' },
+    { t: 1, url: 'https://evil.example/assets/c.jpg' },
+    { t: -1, url: '/assets/d.jpg' },
+    { t: 2, url: '/assets/../x.jpg' },
+  ], 'https://backend.example');
+  eq('截图只收同源 /assets 且 t≥0（按 t 升序）', shots.screenshots.map((s) => [s.t, s.url]), [
+    [0, 'https://backend.example/assets/a.jpg'],
+    [3, 'https://backend.example/assets/b.jpg'],
+  ]);
+  eq('非法截图整条丢弃并计数', shots.dropped, 3);
+  eq('base 非法 → 全部丢弃', V.normalizeScreenshots([{ t: 0, url: '/assets/a.jpg' }], 'not-a-url').dropped, 1);
+
+  eq('分段：非空文本、按 start 升序', V.normalizeSegments([
+    { start: 2, text: 'b' },
+    { start: 1, text: ' a ' },
+    { start: 3, text: '  ' },
+  ]).map((s) => [s.start, s.text]), [[1, 'a'], [2, 'b']]);
+  eq('分段非数组 → []', V.normalizeSegments(null), []);
+}
+
+console.log('\n[14] buildNote：ASR / OCR / frontmatter 扩展与向后兼容');
+{
+  const segs = [{ start: 1, dur: 2, text: 'hello' }, { start: 65, dur: 3, text: 'world' }];
+  const base = { title: 'T', videoId: ID, lang: 'en', captionType: 'manual', segments: segs, fetchedAt: '2026-12-05' };
+
+  // 回归：不传新字段 → 旧结构与旧正文
+  const plain = V.buildNote(base);
+  ok('未传新字段仍有 ## 字幕与时间戳链接', plain.includes('## 字幕') && plain.includes(`[0:01](https://www.youtube.com/watch?v=${ID}&t=1s) hello`));
+  ok('未传新字段不出现新小节', !plain.includes('## 逐字稿') && !plain.includes('## 画面文字') && !plain.includes('## 截图'));
+  ok('comments: 0 恒写（表示未取，不是没有）', plain.includes('comments: 0'));
+
+  // 有字幕 + transcript:false → 不砍字幕、不写未取到
+  const skipped = V.buildNote(Object.assign({}, base, { transcript: { requested: false, skipped: true } }));
+  ok('transcript:false 仍输出全部字幕段', skipped.includes('## 字幕') && skipped.includes('hello') && skipped.includes('world'));
+  ok('transcript:false 不含「未取到」', !skipped.includes('未取到'));
+
+  // ASR 成功
+  const asr = V.buildNote(Object.assign({}, base, {
+    segments: [],
+    transcript: { requested: true, ok: true, segments: [{ start: 1, text: 'asr line' }] },
+  }));
+  ok('ASR 成功 → ## 逐字稿 + 时间戳链接', asr.includes('## 逐字稿') && asr.includes(`[0:01](https://www.youtube.com/watch?v=${ID}&t=1s) asr line`));
+  ok('ASR 成功 → transcript_source / caption_type 标记', asr.includes('transcript_source: "youtube-asr"') && asr.includes('caption_type: "asr"'));
+
+  // 未配置 / 失败
+  const unconf = V.buildNote(Object.assign({}, base, { segments: [], transcript: { requested: true, ok: false, unconfigured: true, reason: '' } }));
+  ok('未配置 → 一行提醒（## 字幕 下）', unconf.includes('## 字幕') && unconf.includes('逐字稿：未配置后端'));
+  const failed = V.buildNote(Object.assign({}, base, { segments: [], transcript: { requested: true, ok: false, reason: '后端出错（5xx）' } }));
+  ok('ASR 失败 → 逐字稿未取到：原因', failed.includes('逐字稿未取到：后端出错（5xx）'));
+
+  // OCR 26 张 → 20 + 另有 6
+  const shots = Array.from({ length: 26 }, (_, i) => ({ t: i, url: `https://backend.example/assets/${i}.jpg` }));
+  const ocr = V.buildNote(Object.assign({}, base, {
+    ocr: { ok: true, segments: [{ start: 2, text: '画面文字' }], screenshots: shots },
+  }));
+  ok('OCR 成功 → ## 画面文字 段行', ocr.includes('## 画面文字') && ocr.includes('[0:02] 画面文字'));
+  const shotLines = ocr.split('\n').filter((l) => l.startsWith('![t='));
+  ok('截图最多列 20 张', shotLines.length === 20, String(shotLines.length));
+  ok('截图行是 ![t=m:ss](url)', shotLines[0] === '![t=0:00](https://backend.example/assets/0.jpg)');
+  ok('超出写「另有 6 张未列出」', ocr.includes('另有 6 张未列出'));
+  const ocrEmpty = V.buildNote(Object.assign({}, base, { ocr: { ok: true, segments: [], screenshots: [] } }));
+  ok('0 张 → （没有截图）', ocrEmpty.includes('## 截图') && ocrEmpty.includes('（没有截图）'));
+  const ocrUnconf = V.buildNote(Object.assign({}, base, { ocr: { ok: false, unconfigured: true, segments: [], screenshots: [] } }));
+  ok('OCR 未配置 → 正文提醒', ocrUnconf.includes('画面文字：未配置后端，本次未生成'));
+  const ocrFailed = V.buildNote(Object.assign({}, base, { ocr: { ok: false, reason: '后端未提供画面 OCR', segments: [], screenshots: [] } }));
+  ok('OCR 失败 → 画面文字未取到：原因', ocrFailed.includes('画面文字未取到：后端未提供画面 OCR'));
+
+  // frontmatter 键与顺序
+  const fm = V.buildNote(Object.assign({}, base, {
+    cover: `https://i.ytimg.com/vi/${ID}/maxresdefault.jpg`,
+    channelId: 'UCabc',
+    chapters: [{ start: 0, title: 'Intro' }, { start: 312, title: 'Demo' }],
+  }));
+  ok('cover 与 comments 存在', fm.includes(`cover: "https://i.ytimg.com/vi/${ID}/maxresdefault.jpg"`) && fm.includes('comments: 0'));
+  ok('channel_id（有才写）', fm.includes('channel_id: "UCabc"'));
+  ok('chapters 内联 flow 格式', fm.includes('chapters: [{start: 0, title: "Intro"}, {start: 312, title: "Demo"}]'));
+  ok('新键在 transcript_source 之后、闭合 --- 之前', /transcript_source: "[^"]*"\ncover: /.test(fm) && /comments: 0\n---\n/.test(fm));
+  ok('未传 channelId/chapters 时不出现键名', !plain.includes('channel_id:') && !plain.includes('chapters:'));
+}
+
+// std: STD-002 | JSON Schema 2020-12（工具 input_schema 子集）| 只追加属性、required 不变；工具数 17/23 由 test-host 锁
+// std: STD-001 | Chrome MV3 scripting.executeScript | youtubeMedia 自包含、不 throw、返回 {__err}
+console.log('\n[15] PAGE.youtubeMedia：请求形状 / 身份自证 / 错误映射（假 fetch）');
+{
+  const makeFetch = (handler) => {
+    const calls = [];
+    const f = async (url, init) => {
+      calls.push({ url, init });
+      return handler(url, init);
+    };
+    f.calls = calls;
+    return f;
+  };
+  const mediaJson = (videoIdInResp) => ({
+    playabilityStatus: { status: 'OK' },
+    videoDetails: { videoId: videoIdInResp, channelId: 'UCchan', lengthSeconds: '1612' },
+    streamingData: {
+      expiresInSeconds: '21540',
+      adaptiveFormats: [
+        { itag: 140, mimeType: 'audio/mp4; codecs="mp4a"', url: 'https://rr3---sn-a.googlevideo.com/a', bitrate: '129000' },
+        { itag: 18, mimeType: 'video/mp4; codecs="avc1"', url: 'https://rr3---sn-a.googlevideo.com/v', width: '640', height: '360', bitrate: '551000' },
+      ],
+    },
+    chapters: [{ start_time_ms: 0, title: 'Intro' }, { start_time_ms: 312000, title: 'Demo' }],
+  });
+
+  ok('PAGE 导出 youtubeMedia', typeof PAGE.youtubeMedia === 'function');
+  ok('PAGE 键数 19（只加 1 键）', Object.keys(PAGE).length === 19);
+
+  // 正常 + 身份自证（响应 id 与入参不同）
+  {
+    const f = makeFetch(async () => ({ ok: true, status: 200, json: async () => mediaJson('DIFFERENTID') }));
+    pageSandbox.fetch = f;
+    pageSandbox.document = { documentElement: { innerHTML: '{"INNERTUBE_API_KEY":"KEY-M"}' } };
+    pageSandbox.ytcfg = { get: () => '' };
+    const r = await PAGE.youtubeMedia(ID, 'ANDROID', '20.10.38');
+    ok('ok=true 且返回响应里的 videoId', r.ok === true && r.videoId === 'DIFFERENTID');
+    ok('身份对不上（identityOk 为 false）', V.identityOk(r.videoId, ID) === false);
+    eq('请求 URL 带 youtubei/v1/player?key=', f.calls[0].url, 'https://www.youtube.com/youtubei/v1/player?key=KEY-M');
+    eq('POST + credentials omit', [f.calls[0].init.method, f.calls[0].init.credentials], ['POST', 'omit']);
+    const body = JSON.parse(f.calls[0].init.body);
+    eq('body 用 ANDROID 客户端 + videoId', [body.context.client.clientName, body.videoId], ['ANDROID', ID]);
+    eq('formats 只有 6 个字段', Object.keys(r.formats[0]), ['itag', 'mimeType', 'url', 'width', 'height', 'bitrate']);
+    eq('itag/width/height 转成数字', [r.formats[1].itag, r.formats[1].width, r.formats[1].height], [18, 640, 360]);
+    eq('expiresInSeconds 原样透传字符串', r.expiresInSeconds, '21540');
+    eq('chaptersRaw 压缩 start_time_ms/title', r.chaptersRaw, [{ start_time_ms: 0, title: 'Intro' }, { start_time_ms: 312000, title: 'Demo' }]);
+    eq('channelId 透传', r.channelId, 'UCchan');
+  }
+
+  // 没有 chapters → []
+  {
+    const j = mediaJson(ID);
+    delete j.chapters;
+    pageSandbox.fetch = makeFetch(async () => ({ ok: true, status: 200, json: async () => j }));
+    pageSandbox.document = { documentElement: { innerHTML: '{"INNERTUBE_API_KEY":"K"}' } };
+    pageSandbox.ytcfg = { get: () => '' };
+    const r = await PAGE.youtubeMedia(ID);
+    eq('没有 chapters → chaptersRaw []', r.chaptersRaw, []);
+    eq('正常身份可自证', V.identityOk(r.videoId, ID), true);
+  }
+
+  // IOS 客户端带 deviceModel
+  {
+    const f = makeFetch(async () => ({ ok: true, status: 200, json: async () => ({ playabilityStatus: { status: 'OK' }, videoDetails: {} }) }));
+    pageSandbox.fetch = f;
+    pageSandbox.document = { documentElement: { innerHTML: '{"INNERTUBE_API_KEY":"K"}' } };
+    pageSandbox.ytcfg = { get: () => '' };
+    await PAGE.youtubeMedia(ID, 'IOS', '20.10.38');
+    eq('IOS 带 deviceModel', JSON.parse(f.calls[0].init.body).context.client.deviceModel, 'iPhone16,2');
+  }
+
+  // 无 key
+  {
+    pageSandbox.fetch = makeFetch(async () => ({ ok: true, status: 200, json: async () => ({}) }));
+    pageSandbox.document = { documentElement: { innerHTML: '<html>nothing</html>' } };
+    pageSandbox.ytcfg = { get: () => '' };
+    const r = await PAGE.youtubeMedia(ID);
+    ok('没有 INNERTUBE_API_KEY → __err', typeof r.__err === 'string' && r.__err.includes('INNERTUBE_API_KEY'), r.__err);
+  }
+
+  // HTTP 403
+  {
+    pageSandbox.fetch = makeFetch(async () => ({ ok: false, status: 403, text: async () => 'Sorry' }));
+    pageSandbox.document = { documentElement: { innerHTML: '{"INNERTUBE_API_KEY":"K"}' } };
+    pageSandbox.ytcfg = { get: () => '' };
+    const r = await PAGE.youtubeMedia(ID);
+    ok('HTTP 403 → __err 含 403', typeof r.__err === 'string' && r.__err.includes('403'), r.__err);
+  }
+
+  // fetch 抛错
+  {
+    pageSandbox.fetch = makeFetch(async () => { throw new Error('boom network'); });
+    pageSandbox.document = { documentElement: { innerHTML: '{"INNERTUBE_API_KEY":"K"}' } };
+    pageSandbox.ytcfg = { get: () => '' };
+    const r = await PAGE.youtubeMedia(ID);
+    ok('fetch 抛错 → __err 含原始消息', typeof r.__err === 'string' && /boom network/.test(r.__err), r.__err);
+  }
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

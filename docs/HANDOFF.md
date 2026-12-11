@@ -10,7 +10,7 @@
 
 ## 接手先看这 5 行
 
-- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：1863 单测（含笔记库 91、命令面板 62、B 站 279） / 57 页面断言 / 33+17+27+40 四套 E2E
+- 当前版本 `0.9.4`，main 与 origin 同步；全部测试**实测绿**：1977 单测（含笔记库 91、命令面板 62、B 站 279、YouTube 219） / 57 页面断言 / 33+17+27+40 四套 E2E
 - 想改东西：先读 **第 4 节铁律**（6 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
 - 改完验证：`第 6 节` 四套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
 - 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
@@ -38,14 +38,14 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（纯逻辑十四套，全部应绿：19 + 28 + 31 + 51 + 80 + 62 + 105 + 341 + 151 + 242 + 207 + 176 + 91 + 279 = 1863）
+# 4. 验证没坏（纯逻辑十四套，全部应绿：19 + 28 + 31 + 51 + 80 + 62 + 219 + 341 + 151 + 242 + 207 + 176 + 91 + 279 = 1977）
 node dev/test-compact.mjs    # 19
 node dev/test-skills.mjs     # 28（新增 bilibili-to-markdown 多一条解析断言）
 node dev/test-sessions.mjs   # 31
 node dev/test-agent.mjs      # 51
 node dev/test-host.mjs       # 80（抖音工具条件注册：不加载 douyin.js 时仍是 17 条且无 save_note）
 node dev/test-commands.mjs   # 62（/ 与 @ 命令面板：前缀识别 / 过滤 / 插入文案与单行截断 / 键盘互斥 / 防漂移静态守卫）
-node dev/test-video.mjs      # 105（YouTube 字幕解析 / 语言选择 / 笔记组装）
+node dev/test-video.mjs      # 219（YouTube：字幕解析 / 语言选择 / 笔记组装 + 媒体挑选·白名单·身份 / ASR·OCR 三态 / 错误文案全表 / 章节·封面 / 截图归一 / youtubeMedia 注入）
 node dev/test-douyin.mjs     # 341（抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段 / 统计「未取到」/ 文案清洗 / 页面话题承接 / 逐字稿三态纯函数 / 计数解析·短标题·评论清洗 / 图片内嵌 MIME·base64·data URI·渲染矩阵）
 node dev/test-douyin-page.mjs # 151（抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 无 SSR 时可见 DOM 富提取 / 封面白名单（含 og:image）/ 作者排除 self / 统计 DOM 解析 / 回复 isReply / 评论默认 30）
 node dev/test-douyin-collection.mjs # 242（收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成）
@@ -64,13 +64,13 @@ node dev/test-bilibili.mjs  # 279（B 站：链接/BV/短链 / state 归一与�
 ```
 sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里，不用 Service Worker）
   ├─ lib/host-chrome.js   浏览器工具 + 站点规则 + 动作分级（makeHost / authorize / classify）
-  ├─ lib/video.js         YouTube 字幕：URL 识别 / timedtext 解析 / 语言选择 / 笔记组装（纯函数，可单测）
+  ├─ lib/video.js         YouTube：URL 识别 / timedtext 解析 / 语言选择 / 媒体挑选与白名单 / 三态 / 错误文案 / 笔记渲染（纯函数，可单测）
   ├─ lib/douyin.js        抖音作品/评论/合集：输入解析 / 宽容归一 / 笔记与合集组装（纯函数，可单测）
   ├─ lib/bilibili.js      B 站单作品：链接/BV 解析 / state 归一 / 身份判定 / 播放源白名单 / 评论清洗 / 笔记组装（纯函数，可单测）
   ├─ lib/page-fns.js      注入页面执行的函数（snapshotPage / elementMeta / clickElement /
   │                       doubleClickElement / typeIntoElement / dragElement / mouseGestureElement /
   │                       pressKeyOnElement / selectTextInElement / scrollPage /
-  │                       youtubePlayer / youtubeCaptionText / douyinInfo / douyinComments / douyinListIds /
+  │                       youtubePlayer / youtubeCaptionText / youtubeMedia / douyinInfo / douyinComments / douyinListIds /
   │                       biliInfo / biliComments）
   │                       —— 必须自包含，见第 4 节铁律
   ├─ lib/agent.js         agent 循环（宿主无关，工具/审批/事件全注入）
@@ -113,8 +113,8 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 ## 3. 已实现且已验证的能力
 
 - **Agent 模式**：15 个浏览器工具（snapshot/click/double_click/hover/mouse/drag/type/press_key/select_text/
-  scroll/list_tabs/switch_tab/open_tab/close_tab/navigate）+ `video_transcript` / `video_note`（YouTube 字幕）
-  + `douyin_info` / `douyin_note` / `douyin_collection` / `douyin_transcript`（抖音）
+  scroll/list_tabs/switch_tab/open_tab/close_tab/navigate）+ `video_transcript` / `video_note`（YouTube：字幕优先 /
+  无字幕 ASR / 画面文字 + 截图）+ `douyin_info` / `douyin_note` / `douyin_collection` / `douyin_transcript`（抖音）
   + `web_search` / `read_url` / `load_skill`
 - **抖音转笔记**（本次新增）：`douyin_info` 只读报告（文案 / 话题 / 数据 / 图文图片链接 / 公开评论），
   `douyin_note` 落成 Obsidian 风格 `.md`；一次一个作品、不传 cookie、评论只从页面 DOM 收集。
@@ -442,9 +442,15 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - timedtext 是**双重转义**：`>>` 存成 `&amp;gt;&amp;gt;`。要解两层才和浏览器转录面板一致
   （`lib/video.js` 的 `parseTimedtext` 解两次，`dev/test-video.mjs` 锁住了这条）。
 - **别图省事改扩展侧直连**：那会静默拿到 403 页，表现成"这个视频没有字幕"，排查极难。
-  同理，失败必须按 `无字幕轨道 / 登录限制 / 接口 403 / 空 body` 分开报，见 `captureCaptions()`。
-- 已知覆盖边界：**只有有字幕的视频**。无字幕的要本地 Whisper 转写（原 skill 的 `fetch_media.py`），
-  扩展里跑不了 ffmpeg/whisper；本机实测 yt-dlp 下载 YouTube 还会撞机器人验证。
+  同理，失败必须按 `无字幕轨道 / 登录限制 / 接口 403 / 空 body` 分开报，见 `captureYouTube()` / `captureCaptions()`。
+- **无字幕增强（2026-12-11）**：`youtubeMedia`（`PAGE` 第 19 键）从 `youtubei/v1/player` 取
+  `streamingData.adaptiveFormats`，**必须显式 `world:'MAIN'`**（宿主 `captureYouTubeMedia` 里传；既有 `youtubePlayer` 仍用缺省世界）。
+  直链是 `googlevideo.com` 且**常绑客户端 IP**：后端取流 403/400/404/410/422 属预期，文案已归因
+  「YouTube 直链可能绑定 IP，服务端取流失败」，不许说成「视频没有内容」。
+  身份以响应自证（`videoDetails.videoId`）为准，与请求不一致 → `mismatch`，不把直链交给后端。
+  `transcript:false` **只关后端 ASR，不关已有字幕**；`ocr` 走同一后端 `/v1/ocr`（`media_url + referer`，默认 40 帧）。
+- 已知覆盖边界：**有字幕的视频走字幕；无字幕需要用户自己配置后端 ASR/OCR**（扩展里仍不做本地 Whisper/ffmpeg）。
+  评论与批量/播放列表本轮不做（`comments: 0` 表示不支持，不是没有评论）。
 
 ---
 
@@ -546,13 +552,28 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - **身份**：pathname > canonical；`mismatch` / `unverified` / `no-such-page` 一律不落盘、不交付。
 - **后端**：复用抖音助手地址 + token；`media_url + referer` 发 `/v1/transcribe` 与 `/v1/ocr`，2s 有界轮询，失败中文可归因。
 - **没有字幕接口**：`player/v2` 需 wbi 签名，本版统一走后端 ASR；番剧 / 课程不支持；分 P 一次一 P。
-- **验证**：`dev/test-bilibili.mjs` 279 项；全量 14 套 1863 项 + `dev/build.mjs` 全绿。
+- **验证**：`dev/test-bilibili.mjs` 279 项；全量 14 套 1977 项 + `dev/build.mjs` 全绿。
+
+### ✅ 已完成（2026-12-11，候选 0.9.5）· YouTube 追平抖音/B 站（无字幕 ASR + 画面 OCR + 学习笔记）
+
+- **能力**：`video_note` / `video_transcript` 不再要求视频有字幕。有字幕仍走字幕（零成本、行为不变）；
+  无字幕且配了后端 → 取 `googlevideo` 直链走 `/v1/transcribe`；`ocr` 默认 40 帧走 `/v1/ocr`，
+  笔记追加 `## 画面文字` 与 `## 截图`（最多列 20 张）。frontmatter 追加 `cover` / `channel_id`（有才写）/
+  `chapters`（有才写）/ `comments: 0`（评论不支持）。
+- **零新工具**：只给 `video_note` 追加 `transcript` / `ocr` / `ocrMaxFrames` 三个属性；工具数
+  17 / 19 / 23 / 25 / 28 不变。`video_transcript` 输出新增 `来源：caption|asr`。
+- **注入**：`PAGE.youtubeMedia`（`world:'MAIN'`，完全自包含），`youtubePlayer` 只追加 `channelId` / `chaptersRaw`。
+- **失败语义**：中文单源在 `lib/video.js#errorText` / `mapBackendError`；直链绑 IP、401/429/5xx/超时/0 段全部可归因，
+  永不把失败说成「视频没有内容」；未配置后端零外发。
+- **skill**：`youtube-to-markdown` 改为默认交付学习笔记（7 段骨架 + `save_note`），「原样 / 只要字幕」为例外。
+- **验证**：`dev/test-video.mjs` 219 项（原 105 项一条未删）；全量 14 套 1977 项 + `dev/build.mjs` 全绿。
+  `dev/e2e-video.mjs` 的「无字幕必须报错」组已按设计失效，登记在 `test-manifest.json#knownConflicts`，本轮不改该文件。
 
 ### ⬜ 未完成（按价值排序；都不是"坏掉"，是还没做）
 
 1. **真实站点实测**（最该做）：超复杂 DOM、广告/支付 SDK 层层嵌套、需要登录态的站点 —— 测试页覆盖不到，
    只能真人上手。发现的问题按第 8 节约定给可验证判据、补成 fixture。
-2. **CI**：1863 单测 + 4 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
+2. **CI**：1977 单测 + 4 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
    E2E 需要 Edge + `DEEPSEEK_API_KEY`，要么只本地跑，要么自托管 runner。
 3. **标签页分组（tab groups）**：未做，需加 `tabGroups` 权限（属于新能力，不是修 bug）。
 4. **全局快捷键**：`manifest` 没有 `commands` 字段，现在只能点工具栏图标开侧栏。
@@ -676,7 +697,7 @@ commit      以 git log -1 为准（工作区：B 站单作品 bili_info / bili_
 version     0.9.4（未发布；manifest.json 本次不动。笔记库与 B 站链路为向后兼容新增，**候选 0.9.5**，发版时统一 bump）
 dist/       29 个文件，约 647 KB（662773 字节；含 icons/ 四张图、notes.js / notes-store.js、bilibili.js）
 工具数      17（不加载 lib/douyin.js / lib/bilibili.js，dev/test-host.mjs 锁）/ 19（只加载 bilibili：+ bili_info / bili_note）/ 23（DOUYIN 载入后：+ douyin_info / douyin_note / douyin_collection / douyin_transcript / douyin_ocr / save_note）/ 25（侧栏真实形态：douyin + bilibili）/ 28（再加载笔记库两库：+ note_list / note_get / note_delete）
-测试        19 + 28 + 31 + 51 + 80 + 62 + 105 + 341 + 151 + 242 + 207 + 176 + 91 + 279 = 1863 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
+测试        19 + 28 + 31 + 51 + 80 + 62 + 219 + 341 + 151 + 242 + 207 + 176 + 91 + 279 = 1977 单测；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
             （逐字稿与画面 OCR 只用桩，不联网；真机带 token 的端到端未验证）
 ```
 

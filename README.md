@@ -53,7 +53,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | **多标签** | 列 / 切 / 开（可后台）/ 关。操作目标是显式状态，**不跟着浏览器焦点跑** |
 | **跨域 iframe** | 逐帧扫描主 frame 与所有子 frame（含跨域、含嵌套两级以上）；点的时候按 id→frame 路由到元素所在的 frame |
 | **联网** | `web_search` / `read_url` 调 DeepSeek REST 搜索与抓取 |
-| **视频转笔记** | YouTube **有字幕**的视频 → Obsidian 风格 `.md`（frontmatter + 逐段时间戳链接）；字幕走页面注入取（扩展 origin 发 player 请求会被 YouTube 403），无字幕的视频明确报错、不编造 |
+| **视频转笔记** | YouTube → Obsidian 学习笔记：**有字幕用字幕**（零成本，行为不变）；无字幕时配了后端走 ASR 逐字稿；可选画面文字 + 截图（最多列 20 张）；frontmatter 带封面 / 频道 id / 章节。字幕与 player 走页面注入（扩展 origin 发 player 请求会被 YouTube 403）；失败可归因（直链常绑 IP），不编造内容 |
 | **抖音转笔记** | 单个抖音作品的文案 / 话题 / 数据 / 图文作品图片链接 / 封面 / 公开评论 → Obsidian 风格 `.md`；笔记带 `cover` 与 `image_count`、正文 `## 图片`（`![图片 N](url)` / `![封面](url)` / `（页面未提供图片）`）；**配了后端时默认自动带逐字稿与画面文字**（`transcript` / `ocr` 不传 = auto；没配 token 就不请求并在笔记正文各写一行提醒），要原样素材传 `false`；图片只写 URL、不下载、不做本地 OCR，只接受抖音 CDN 域名、外域丢弃（`embedImages:true` 时才本地转 base64 内嵌，见下）；评论默认 30 条（可到 50）、每条含作者/正文/点赞/时间；只读、一次一个视频、不传 cookie、不批量遍历主页；**身份校验失败会报错，不会交付别的作品**；作者排除站点导航（`/user/self` 的「我的」）、统计来自页面 DOM（限域在作品信息区/动作栏，逐项判定，解析不到写「未取到」而不是 0）、标题为去话题短标题（≤60，完整原文仍在正文；整条文案只有话题时回落原文、可能保留 `#`）、评论只保留正文（嵌套回复标 `isReply`，普通评论的 `@提及` 不当页面前缀删掉） |
 | **抖音收藏夹 / 合集批量** | 收藏夹 / 合集 / 主页作品列表页 → **一个**合集 Markdown（目录 + 未完成小节）；默认不限量（`limit` 0 / 省略 = 不限，上限 500），按作品 id 全局去重（跨收藏夹/跨合集/跨次），串行 + 间隔 ≥1.5s，单条失败不中断，连续 3 条或风控/登录即停；进度与去重索引本地保存、可断点续跑（`reset` 清进度 / `forgetSeen` 清去重索引）；**合集默认不 OCR**（只出清单 + 每条小节），要每条画面文字才传 `ocr:true`（成本 × 条数）；只读、会滚动列表加载更多 |
 | **抖音逐字稿** | `douyin_transcript`：浏览器把播放直链发给你配置的抖音助手后端转写，2s 轮询返回带 `[mm:ss]` 的分段文本（约 30 秒 / 4 分钟视频）；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**（未传：设置里配了 token 就自动带；没配就不请求后端、笔记照常产出并提醒「未配置抖音助手后端」），`false` 强制关、`true` 强制开；后端地址默认 `https://douyin-helper.xiaozhai.dev`，需要先在 ⚙ 填 token，未配置/401/429/5xx/超时/没拿到播放地址/0 段全部中文可归因，失败时文案笔记照常产出 |
@@ -138,8 +138,8 @@ docs/                         开发环境说明、交接文档
 | `browser_list_tabs` | 列出**所有窗口**的标签页，标出「当前聚焦」「操作目标在这个窗口」 |
 | `browser_switch_tab` | 切换目标（id 或 序号+`windowId`，可跨窗口），`focus:false` 后台接管 |
 | `browser_open_tab` / `browser_close_tab` | 新开（可后台、可指定窗口）/ 关闭标签页 |
-| `video_transcript` | YouTube 字幕（带时间戳，`offset`/`limit` 翻页）；**只支持有字幕的视频**，不下载不转写 |
-| `video_note` | 把字幕整理成 Obsidian 风格 `.md`（frontmatter + 逐段时间戳链接 + 描述）并下载 |
+| `video_transcript` | YouTube 逐字稿（带时间戳，`offset`/`limit` 翻页）：有字幕用字幕，无字幕配了后端走 ASR；输出标明 `来源：caption` / `来源：asr`；失败中文可归因，不下载不转写本地 |
+| `video_note` | YouTube → Obsidian 笔记（frontmatter + 逐段时间戳 + 描述 + 封面/章节）：`transcript` 三态（未传 = auto，仅无字幕时走 ASR；`false` 强制关 ASR 但保留字幕；`true` 强制开）、`ocr` 三态 + `ocrMaxFrames`（默认 40，夹 1–80）；未配置后端零外发、只写提醒；失败不编内容 |
 | `douyin_info` | 读单个抖音作品的文案/话题/数据/图文图片链接/公开评论/逐字稿（运行期三态，默认 auto）；只读、不落盘；身份以页面自证（canonical/og:url/路径）为准，对不上就报错 |
 | `douyin_note` | 把抖音作品整理成 Obsidian 风格 `.md`（frontmatter + 文案/话题/数据/评论 + 可选 `## 逐字稿` / `## 画面文字` + `## 截图`）并下载；`transcript` 三态：未传 = 自动（配了 token 就转写，没配就提醒）、`false` = 关、`true` = 开；`ocr` 三态：未传 = auto（配了 token 就抽帧，没配就正文提醒）/ `false` 强制关 / `true` 强制开（`ocrMaxFrames` 默认 40，夹 1–80）；`embedImages` 默认 `false`，`true` 时把封面/图集内嵌为 data URI（4MB 上限，超限跳过并注明、非图片类型丢弃、失败保留 URL）；身份校验失败不落盘 |
 | `save_note` | 把助手生成的 Markdown（如学习笔记）保存为文件；`filename` 会清洗（取最后一段、去路径/非法字符、禁止 `..`），`content` UTF-8 上限 5MB；无宿主回调时返回「宿主不支持保存」 |
@@ -187,7 +187,7 @@ requires: [browser_snapshot, web_search]
 
 **渐进式披露**：system prompt 里只放「id + 名字 + 描述 + 何时用」，正文靠 `load_skill` 按需取 —— 装 40 个 skill 的开销约 40 行文本。
 
-添加方式：侧栏 **✦** → 粘贴导入（立即生效）、从 URL 拉取，或「导出全部」把自定义 skill 拼成一个文件分享。内置示例：`news-digest`、`jd-price-compare`、`github-repo-eval`（开源仓库尽调：能不能用 / 能不能引依赖）、`youtube-to-markdown`（YouTube 有字幕的视频 → Markdown 笔记）、`douyin-to-markdown`（单个抖音作品 → Markdown 笔记）。
+添加方式：侧栏 **✦** → 粘贴导入（立即生效）、从 URL 拉取，或「导出全部」把自定义 skill 拼成一个文件分享。内置示例：`news-digest`、`jd-price-compare`、`github-repo-eval`（开源仓库尽调：能不能用 / 能不能引依赖）、`youtube-to-markdown`（YouTube → 学习笔记：有字幕用字幕，无字幕走后端 ASR，可选画面文字）、`douyin-to-markdown`（单个抖音作品 → Markdown 笔记）。
 
 ### ② 工具源码
 
@@ -226,7 +226,7 @@ node dev/test-sessions.mjs   # 会话导出 / 搜索 / 用量与费用估算（3
 node dev/test-agent.mjs      # agent 循环：工具配对、审批、异常、步数上限（51 项）
 node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区（80 项）
 node dev/test-commands.mjs   # 侧栏 / 与 @ 命令面板：前缀识别 / 过滤 / 插入文案 / 键盘互斥 / 防漂移（62 项）
-node dev/test-video.mjs      # YouTube 字幕：URL 识别 / XML 解析 / 语言选择 / 笔记组装（105 项）
+node dev/test-video.mjs      # YouTube：URL 识别 / XML 解析 / 语言选择 / 媒体挑选与白名单 / ASR·OCR 三态与错误文案 / 章节·封面 / 笔记组装 / 页面注入（219 项）
 node dev/test-douyin.mjs     # 抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段（含清洗）/ 统计「未取到」/ 文案清洗 / 页面话题承接 / 计数解析·短标题 / 逐字稿三态纯函数 / 图片内嵌（MIME·base64·data URI·渲染矩阵）（341 项）
 node dev/test-douyin-page.mjs # 抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 可见 DOM 富提取 / 作者排除 self / 统计 DOM 解析 / 封面白名单（含 og:image）/ 回复 isReply / 评论默认 30（151 项）
 node dev/test-douyin-collection.mjs # 抖音收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成（242 项）
@@ -266,7 +266,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27、**1863 项单测**全通过
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**1977 项单测**全通过
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**
