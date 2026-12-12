@@ -3,7 +3,7 @@ id: douyin-to-markdown
 name: 抖音视频转 Markdown 笔记
 description: 把单个抖音作品整理成 **学习笔记**（默认：文案 + 评论 + 逐字稿 + 画面文字，按 7 段骨架重构后落盘）；也可按用户要求交付原始 md（文案/话题/数据/评论/逐字稿/画面文字/截图）
 when: 用户贴了抖音链接 / v.douyin.com 短链 / 分享口令，说「存成笔记 / 做成学习笔记 / 归档」，或问「这条视频讲了什么 / 评论区怎么说」时
-requires: [douyin_info, douyin_note, douyin_collection, douyin_transcript, douyin_ocr, save_note, browser_snapshot, browser_scroll]
+requires: [douyin_info, douyin_note, douyin_batch, douyin_collection, douyin_transcript, douyin_ocr, save_note, browser_snapshot, browser_scroll]
 ---
 
 <!-- std: STD-004 | RFC 2119/8174 | 「不得用标题或评论编造内容」按规范语义作硬约束，见「纪律」 -->
@@ -18,7 +18,7 @@ requires: [douyin_info, douyin_note, douyin_collection, douyin_transcript, douyi
 只做一件事：**把当前这一个抖音作品页面上公开可见的内容变成文本**（笔记或问答素材）。
 不下载视频、不做本地语音转写（逐字稿走你配置的后端：配了 token 就默认带，没配会提醒但不影响笔记）、不做本地图片 OCR（画面文字同样走你配置的后端，默认 auto：配了 token 就带）。拿不到就说明原因，不要猜内容。
 
-**两种形态**：单作品（一次一条，`douyin_note` / `douyin_info`）与合集（一次一个列表，`douyin_collection`）。合集只处理用户自己打开的列表页，不自动翻页遍历。
+**三种形态**：单作品（一次一条，`douyin_note` / `douyin_info`）、多个单作品链接（一次贴 1–50 条，`douyin_batch`）与合集（一次一个列表，`douyin_collection`）。合集只处理用户自己打开的列表页，不自动翻页遍历。
 
 ## 先选结果形态
 
@@ -30,7 +30,7 @@ requires: [douyin_info, douyin_note, douyin_collection, douyin_transcript, douyi
 | "只要逐字稿 / 完整文字稿" | `douyin_transcript` 单独取，或 `douyin_note` 后原样交付 | 带 `[mm:ss]` 的逐字稿文本（失败/未配置也照常出文案笔记） |
 | "画面里的文字 / 要截图 / 完整到画面" | 默认 auto 已带；只想单独要可调 `douyin_ocr` | `## 画面文字` + `## 截图`（截图只给后端 `/assets/` 公开只读地址） |
 | 贴收藏夹 / 合集 / 列表页链接，说"批量存成笔记 / 导出合集" | `douyin_collection` | **一个**合集 `.md`（目录 + 每条小节 + 未完成小节），默认不 OCR |
-| 一次贴多个单作品链接 | 每个链接各调一次，分别报告；单作品一次一条；合集一次一个列表（见下） |
+| 一次贴多个单作品链接 | `douyin_batch({ urls: [...] })` | **一份**系列笔记 `.md`（目录 + 每条小节 + 未完成）；默认串行 ≥1.5s、断点续跑、失败进未完成 |
 
 只给了一个链接、没说要干什么 → 默认走学习笔记流程（取原料 → 7 段重构 → `save_note`）。
 `url` 可以省：省了就取当前活动标签页，但它必须是一个抖音作品页。
@@ -68,6 +68,17 @@ requires: [douyin_info, douyin_note, douyin_collection, douyin_transcript, douyi
 - 长列表可能跑十几分钟：每处理 10 条会输出一行进度（已处理 X/Y · 成功 a · 失败 b · 跳过 c），可以随时停下再续跑。
 - 只读：会滚动列表以加载更多，但不点卡片、不点赞、不收藏、不关注、不评论、不输入。手机端 / 未登录的收藏页可能枚举不到链接，需要先登录并把列表滚动加载出来；工具不代为登录。
 - **合集默认不 OCR**：默认只出清单 + 每条小节（不 OCR、不带逐字稿）。用户明确要每条的画面文字时才传 `ocr:true`（逐条请求后端，成本 × 条数，每条小节追加画面文字与截图计数）；合集**不会**自动重构成学习笔记。
+
+## 多个单作品链接（批量）
+
+用户一次给**多个 `/video/<id>` 链接**（不是列表页）时说「把这些一起存成笔记 / 做成系列」→ 用 `douyin_batch({ urls: [...] })`：
+
+- 默认**串行**逐条读取，两条之间至少隔 1.5s（`intervalMs`，默认 2500）；`urls` 1–50 条，超出截断。
+- 按 `awemeId` 批内去重（摘要写「跳过重复 N 条」）；解析失败的链接保留原始输入，直接进「未完成」。
+- 进度记在本机：再跑同一批会**跳过已完成**；`reset:true` 清空这批断点重来。
+- 单条失败**不中断**；连续 3 条失败或被风控 / 需要登录 → 立即停止，已完成部分仍落成一份 `.md`。
+- 逐字稿 / 画面文字与 `douyin_note` 同一套 auto 规则（配了后端 token 才请求）；**全部失败**时不落盘，直接中文报错。
+- 交付的是**一份系列笔记**（`## 目录` + 每条 `## N.` 小节 + 末尾 `## 未完成`），不会逐条弹多个文件。
 
 ## 逐字稿（需要后端）
 
@@ -167,6 +178,14 @@ requires: [douyin_info, douyin_note, douyin_collection, douyin_transcript, douyi
 
 **任何一条失败都不许用标题、封面、评论区去编造视频内容。** 文案缺失就写"（无文案）"。
 也不许把"另一个作品"的内容交付给用户——返回的作品 id 与请求的不一致时，工具会自己报错。
+
+## 取数失败怎么办
+
+1. 先 `self_diag`：看权限、播放直链白名单、后端健康、当前标签页、页面注入是否可用（token 只显示已配置/未配置）。不要让用户截图或贴配置。
+2. 再 `page_request`：在当前页面**同源**取接口数据（相对路径即可），比 DOM/SSR 更接近平台真实数据；JSON 会缩进返回。
+3. 最后才 `devtools_net` / `devtools_console`（需用户在 ⚙ 里开启「开发者模式」）：看接口状态码、响应体与控制台报错。
+   **不要**让用户粘贴 hook / console 脚本或贴源码；要看实现就用 `source_read` 自己读。
+4. 先 `debug_timeline` 看时间线（每行 +Nms 相对首条，工具/HTTP/页面/CDP 混排），再 `debug_export` 出一份报告给用户（需开启开发者模式）。
 
 ## 视频内文字优先（硬规则）
 

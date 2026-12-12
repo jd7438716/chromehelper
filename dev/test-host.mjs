@@ -12,6 +12,9 @@ const ok = (name, cond, extra) => {
   if (cond) { pass++; console.log('  ✓ ' + name + (extra ? '  → ' + extra : '')); }
   else { fail++; console.log('  ✗ ' + name + (extra ? '  → ' + extra : '')); }
 };
+// 深比较：录音链路里多处要断言「数组/对象完全等于」
+const eq = (name, got, want) => ok(name, JSON.stringify(got) === JSON.stringify(want),
+  'got=' + JSON.stringify(got) + ' want=' + JSON.stringify(want));
 
 // ── 假的 PAGE 句柄（只用来做引用比较）──
 const PAGE = {
@@ -25,6 +28,16 @@ const PAGE = {
   pressKeyOnElement: function pressKeyOnElement() {},
   selectTextInElement: function selectTextInElement() {},
   scrollPage: function scrollPage() {},
+  waitForPage: function waitForPage() {},
+  domSnapshot: function domSnapshot() {},
+  // 页面内录音（默认路径）：recordStart / recordPoll / recordStop
+  recordStart: function recordStart() {},
+  recordPoll: function recordPoll() {},
+  recordStop: function recordStop() {},
+  // 旧 tabCapture 路径的页面侧辅助（只作句柄用于引用比较；默认路径不再调用）
+  recordProbe: function recordProbe() {},
+  recordPrep: function recordPrep() {},
+  recordRestore: function recordRestore() {},
 };
 
 function makeChromeStub() {
@@ -37,14 +50,35 @@ function makeChromeStub() {
     execError: null,        // 让 executeScript 抛错
     throwOn: null,          // 'error' | 'undef' | 'errfield'
     frameGone: {},          // { 12: 'No frame with id 12 …' } —— 打这个 frameId 时抛错（模拟 iframe 被替换）
+    // ── 标签页录音相关 ──
+    tabMuted: false,        // chrome.tabs.get 返回的 muted
+    tabUpdates: [],         // chrome.tabs.update 的调用顺序（muted 的开关）
+    captureCalls: [],       // tabCapture.getMediaStreamId 的入参（默认路径必须为 0 次）
+    captureError: '',       // 非空 → getMediaStreamId 抛错
+    streamId: 'stream-1',   // getMediaStreamId 的成功返回值
+    recordPrep: null,       // 旧路径：PAGE.recordPrep 的返回
+    recordProbeSeq: null,   // PAGE.recordProbe 依次返回的数组（用完后重复最后一项）
+    recordProbeIdx: 0,
+    // ── 页面内录音（recordStart / recordPoll / recordStop）──
+    recordStart: null,      // PAGE.recordStart 的返回（null = 默认成功 duration 60）
+    pollSeq: null,          // PAGE.recordPoll 依次返回的数组（用完后重复最后一项）
+    pollIdx: 0,
+    stopCalls: 0,           // PAGE.recordStop 调用次数
   };
   const chrome = {
     tabs: {
       query: async () => [{ id: 7, active: true, windowId: 1, url: 'https://a.com/x', title: 'A' }],
-      get: async (id) => ({ id, active: true, windowId: 1, url: 'https://a.com/x', title: 'A', status: 'complete' }),
-      update: async () => ({}),
+      get: async (id) => ({ id, active: true, windowId: 1, url: 'https://a.com/x', title: 'A', status: 'complete', muted: !!state.tabMuted }),
+      update: async (id, props) => { state.tabUpdates.push({ id, props: props || {} }); return {}; },
       create: async () => ({ id: 9, windowId: 1, url: 'https://a.com/new', title: 'new', status: 'complete' }),
       remove: async () => {},
+    },
+    tabCapture: {
+      getMediaStreamId: async (opts) => {
+        state.captureCalls.push(opts || {});
+        if (state.captureError) throw new Error(state.captureError);
+        return state.streamId;
+      },
     },
     windows: {
       getLastFocused: async () => ({ id: 1 }),
@@ -53,8 +87,8 @@ function makeChromeStub() {
       get: async () => ({ id: 1 }),
     },
     scripting: {
-      executeScript: async ({ target, func, args }) => {
-        state.calls.push({ target, func, args });
+      executeScript: async ({ target, func, args, world }) => {
+        state.calls.push({ target, func, args, world });
         const frameId = Array.isArray(target.frameIds) ? target.frameIds[0] : 0;
         if (state.frameGone && state.frameGone[frameId]) throw new Error(state.frameGone[frameId]);
         if (state.throwOn === 'error') throw new Error('Cannot access contents of url "chrome://extensions/"');
@@ -82,6 +116,41 @@ function makeChromeStub() {
         if (func === PAGE.selectTextInElement) {
           return [{ frameId, result: { ok: true, mode: (args && args[2]) || 'element', text: '选中的文字', length: 5 } }];
         }
+        if (func === PAGE.waitForPage) {
+          return [{ frameId, result: state.waitResult || { ok: true, waitedMs: 123, reason: '条件已满足' } }];
+        }
+        if (func === PAGE.domSnapshot) {
+          return [{ frameId, result: state.domResult || { ok: true, lines: 2, chars: 18, truncated: false, text: 'main\n  h1 "标题"' } }];
+        }
+        // ── 标签页录音：页面侧三个函数（recordProbe / recordPrep / recordRestore）──
+        if (func === PAGE.recordProbe) {
+          if (state.recordProbeSeq && state.recordProbeSeq.length) {
+            const i = Math.min(state.recordProbeIdx, state.recordProbeSeq.length - 1);
+            state.recordProbeIdx++;
+            return [{ frameId, result: state.recordProbeSeq[i] }];
+          }
+          return [{ frameId, result: { ok: true, hasVideo: true, duration: 60, currentTime: 60, paused: false, ended: true, playbackRate: 1, muted: false, readyState: 4 } }];
+        }
+        if (func === PAGE.recordStart) {
+          return [{ frameId, result: state.recordStart || { ok: true, mime: 'audio/webm;codecs=opus', duration: 60 } }];
+        }
+        if (func === PAGE.recordPoll) {
+          const seq = state.pollSeq;
+          if (seq && seq.length) {
+            const i = Math.min(state.pollIdx, seq.length - 1);
+            state.pollIdx++;
+            return [{ frameId, result: seq[i] }];
+          }
+          return [{ frameId, result: { ok: true, state: 'stopped', base64: '', bytes: 0, done: true, mime: 'audio/webm;codecs=opus', currentTime: 60, duration: 60 } }];
+        }
+        if (func === PAGE.recordStop) {
+          state.stopCalls++;
+          return [{ frameId, result: { ok: true, state: 'stopped', bytes: 0 } }];
+        }
+        if (func === PAGE.recordPrep) {
+          return [{ frameId, result: state.recordPrep || { ok: true, duration: 60, currentTime: 3, prev: { playbackRate: 1, muted: false }, playbackRate: 1, played: true } }];
+        }
+        if (func === PAGE.recordRestore) return [{ frameId, result: { ok: true, playbackRate: (args && args[0] && args[0].playbackRate) || 1 } }];
         return [{ frameId, result: { ok: true } }];
       },
     },
@@ -91,14 +160,24 @@ function makeChromeStub() {
 
 async function loadHost() {
   const { chrome, state } = makeChromeStub();
-  const sandbox = { console, chrome, PAGE, URL, setTimeout, clearTimeout, AbortController };
+  state.dbg = [];
+  const DEBUGLOG = {
+    log: (e) => { state.dbg.push(e); },
+    list: () => [],
+    timeline: () => [],
+    stats: () => ({ mem: 0, persisted: 0, oldest: null, newest: null, dropped: 0 }),
+    clear: () => {},
+  };
+  const sandbox = { console, chrome, PAGE, URL, setTimeout, clearTimeout, AbortController, DEBUGLOG, atob, btoa, Blob, Uint8Array };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  // lib/recorder.js 提供录音协议的中文文案与夹取（真实侧栏按 same 顺序先加载它）
+  vm.runInContext(await readFile('lib/recorder.js', 'utf8'), sandbox);
   vm.runInContext(await readFile('lib/host-chrome.js', 'utf8'), sandbox);
-  return { CHROME_HOST: sandbox.CHROME_HOST, state };
+  return { CHROME_HOST: sandbox.CHROME_HOST, state, sandbox };
 }
 
-const { CHROME_HOST, state } = await loadHost();
+const { CHROME_HOST, state, sandbox } = await loadHost();
 
 // ── [1] 动作分级（纯函数）──
 console.log('\n[1] 动作分级 classify');
@@ -268,6 +347,19 @@ console.log('\n[3] callTab 错误还原');
   state.throwOn = 'errfield';
   try { await host.callTab(PAGE.clickElement, ['e1'], 7); } catch (e) { msg = e.message; }
   ok('{__err} → 原样还原成错误', msg === '页面还没快照', msg);
+
+  state.dbg.length = 0;
+  state.throwOn = 'error';
+  try { await host.callTab(PAGE.clickElement, ['e1'], 7); } catch (_) {}
+  ok('callTab 失败写一条 page/warn 调试日志（带函数名）',
+    state.dbg.some((e) => e.kind === 'page' && e.level === 'warn' && /clickElement/.test(String(e.text))),
+    JSON.stringify(state.dbg.map((e) => e.text)));
+  state.dbg.length = 0;
+  await host.callTab(PAGE.clickElement, ['e1'], 7).catch(() => {});
+  state.throwOn = null;
+  state.dbg.length = 0;
+  await host.callTab(PAGE.clickElement, ['e1'], 7);
+  ok('callTab 成功不记 page 日志（避免噪音）', state.dbg.filter((e) => e.kind === 'page').length === 0);
   state.throwOn = null;
 }
 {
@@ -420,7 +512,7 @@ console.log('\n[4d] 悬停 / 鼠标手势 / 键盘 / 选区');
   const byName = (n) => host.tools.find((t) => t.name === n);
   ok('新增 browser_hover / browser_mouse / browser_press_key / browser_select_text',
     !!byName('browser_hover') && !!byName('browser_mouse') && !!byName('browser_press_key') && !!byName('browser_select_text'));
-  ok('工具总数 17（11 旧 + 4 手势 + 2 视频）', host.tools.length === 17, 'tools=' + host.tools.length);
+  ok('工具总数 24（17 旧 + 6 页面取数 + tab_record）', host.tools.length === 24, 'tools=' + host.tools.length);
   ok('新增 video_transcript / video_note，且都要求 url',
     !!byName('video_transcript') && !!byName('video_note')
     && byName('video_transcript').input_schema.required.includes('url')
@@ -488,6 +580,170 @@ console.log('\n[4d] 悬停 / 鼠标手势 / 键盘 / 选区');
   ok('跨 frame 的区间选择被拒绝', /不在同一个 frame/.test(crossSel), crossSel.slice(0, 80));
 }
 
+// ── [4e] page_wait / page_dom：等待与 DOM 快照 ──
+console.log('\n[4e] page_wait / page_dom');
+{
+  const { host } = makeHostAgain();
+  const wait = host.tools.find((t) => t.name === 'page_wait');
+  const dom = host.tools.find((t) => t.name === 'page_dom');
+  ok('新增 page_wait / page_dom', !!wait && !!dom);
+
+  state.calls.length = 0;
+  const out = String(await wait.run({ selector: 'main', text: '完成', timeoutMs: 500, pollMs: 100 }));
+  const c = state.calls.find((x) => x.func === PAGE.waitForPage);
+  ok('page_wait 参数按顺序传（selector/text/expr/timeoutMs/pollMs）',
+    !!c && c.args[0] === 'main' && c.args[1] === '完成' && c.args[2] === '' && c.args[3] === 500 && c.args[4] === 100,
+    JSON.stringify(c && c.args));
+  ok('page_wait 命中时回报等待时长', /条件已满足/.test(out) && /123ms/.test(out), out);
+  ok('没有 expr 时不强行用 MAIN world', !!c && !c.world);
+
+  state.calls.length = 0;
+  await wait.run({ expr: 'window.ytcfg.data_' });
+  const c2 = state.calls.find((x) => x.func === PAGE.waitForPage);
+  ok('expr 去掉 window. 前缀并按 MAIN 注入', !!c2 && c2.args[2] === 'ytcfg.data_' && c2.world === 'MAIN', JSON.stringify(c2 && c2.args));
+
+  state.calls.length = 0;
+  let exprErr = '';
+  try { await wait.run({ expr: 'document.querySelector("#a")' }); } catch (e) { exprErr = String((e && e.message) || e); }
+  ok('表达式形式的 expr 被拒绝并解释清楚', /点分路径/.test(exprErr) && /new Function|不支持/.test(exprErr), exprErr.slice(0, 80));
+  ok('非法 expr 没有注入页面', !state.calls.some((x) => x.func === PAGE.waitForPage));
+
+  let emptyErr = '';
+  try { await wait.run({}); } catch (e) { emptyErr = String((e && e.message) || e); }
+  ok('三个条件都不给时明确报错', /selector \/ text \/ expr/.test(emptyErr), emptyErr);
+
+  state.waitResult = { ok: false, waitedMs: 500, reason: '超时 500ms：等元素出现：.done' };
+  const to = String(await wait.run({ selector: '.done', timeoutMs: 500 }));
+  ok('超时给中文说明（写清还在等什么）', /没等到/.test(to) && /超时 500ms/.test(to) && /\.done/.test(to), to.split('\n')[0]);
+  state.waitResult = null;
+
+  state.calls.length = 0;
+  const d = String(await dom.run({ selector: '#app', maxChars: 900, maxDepth: 3 }));
+  const dc = state.calls.find((x) => x.func === PAGE.domSnapshot);
+  ok('page_dom 传 selector / maxChars / maxDepth', !!dc && dc.args[0] === '#app' && dc.args[1] === 900 && dc.args[2] === 3, JSON.stringify(dc && dc.args));
+  ok('page_dom 输出带行数/字符数', /DOM：2 行/.test(d) && /main/.test(d), d.split('\n')[0]);
+
+  let domErr = '';
+  try { await dom.run({}); } catch (e) { domErr = String((e && e.message) || e); }
+  ok('page_dom 缺 selector 时明确报错', /page_dom 需要 selector/.test(domErr), domErr);
+}
+
+// ── [4f] debugTools：独立数组 + 开发者模式闸门 ──
+console.log('\n[4f] debugTools（开发者模式才可见）');
+{
+  const { host } = makeHostAgain();
+  const names = (host.debugTools || []).map((t) => t.name).sort();
+  ok('debugTools 独立数组 5 个', JSON.stringify(names) === JSON.stringify(['debug_clear', 'debug_export', 'debug_log', 'debug_selftest', 'debug_timeline']), names.join(','));
+  ok('基础 tools 里没有 debug_*（不进主列表）', !host.tools.some((t) => /^debug_/.test(t.name)));
+
+  let closedErr = '';
+  try { await host.debugTools.find((t) => t.name === 'debug_log').run({}); } catch (e) { closedErr = String((e && e.message) || e); }
+  ok('开发者模式关时 debug_log 拒绝并说明去哪开', /开发者模式未开启/.test(closedErr), closedErr.slice(0, 60));
+
+  const saved = [];
+  const open = CHROME_HOST.makeHost({
+    getDeveloperMode: () => true,
+    saveNote: (t, f) => saved.push({ t: t, f: f }),
+  });
+  const rep = String(await open.debugTools.find((t) => t.name === 'debug_export').run({}));
+  ok('debug_export 通过 saveNote 下载 debug-report-*.md',
+    saved.length === 1 && /^debug-report-/.test(saved[0].f) && /已导出调试报告/.test(rep), saved[0] && saved[0].f);
+  ok('报告含「自检 / 最近 200 条日志 / 统计」三节',
+    /## 自检/.test(saved[0].t) && /## 最近 200 条日志/.test(saved[0].t) && /## 统计/.test(saved[0].t));
+  ok('报告不出现 token 值（只写已配置/未配置）', !/Bearer /.test(saved[0].t));
+
+  const st = String(await open.debugTools.find((t) => t.name === 'debug_selftest').run({}));
+  ok('debug_selftest 逐项给 PASS/FAIL/SKIP 并汇总',
+    /页面注入（snapshotPage）/.test(st) && /同源 page_request/.test(st) && /DevTools 桥（CDP）/.test(st)
+    && /后端健康检查/.test(st) && /[0-9]+ PASS \/ [0-9]+ FAIL \/ [0-9]+ SKIP/.test(st), st.split('\n').pop());
+  ok('未配后端时后端健康检查记 SKIP（不是 FAIL）', /- SKIP · 后端健康检查：未配置后端地址或 token/.test(st), '');
+}
+
+// ── [4g] 健康检查端点探测：先 /healthz，404/405 再 /health；两者都 404 = SKIP ──
+// std: STD-158 | RFC 9110（2022）| 404/405 = 端点不存在，不等于后端不可用
+console.log('\n[4g] 后端健康探测（/healthz → /health）');
+{
+  const mkOpen = () => CHROME_HOST.makeHost({
+    getDeveloperMode: () => true,
+    getSettings: () => ({ douyinBackend: 'https://api.example.com', douyinToken: 'tok' }),
+  });
+  const selftest = async () => String(await mkOpen().debugTools.find((t) => t.name === 'debug_selftest').run({}));
+  const diag = async () => String(await mkOpen().tools.find((t) => t.name === 'self_diag').run({}));
+
+  // ① 两个端点都 404 → SKIP（可读中文，不叫 FAIL）
+  {
+    const calls = [];
+    const methods = [];
+    sandbox.fetch = async (u, init) => { calls.push(u); methods.push(init && init.method); return { ok: false, status: 404 }; };
+    const out = await selftest();
+    ok('先探 /healthz、404 后探 /health',
+      calls.length === 2 && calls[0] === 'https://api.example.com/healthz' && calls[1] === 'https://api.example.com/health',
+      calls.join(' → '));
+    // 实测后端 /healthz 只挂 GET（HEAD → 405）：探活必须用 GET，否则会把有健康检查的后端误报成没端点
+    ok('探活用 GET（HEAD 会被 405 挡掉）', methods.join(',') === 'GET,GET', methods.join(','));
+    ok('两个端点都 404 → 结果是 SKIP', /- SKIP · 后端健康检查：/.test(out), out.split('\n').find((l) => /后端健康检查/.test(l)));
+    ok('文案含「未提供健康检查端点」', /后端可达，但未提供健康检查端点（\/healthz 404）/.test(out), '');
+    ok('不把「没端点」记成 FAIL', !/- FAIL · 后端健康检查/.test(out), '');
+  }
+
+  // ② /healthz 200 → PASS，且不再探 /health
+  {
+    const calls = [];
+    sandbox.fetch = async (u) => { calls.push(u); return { ok: true, status: 200 }; };
+    const out = await selftest();
+    ok('/healthz 200 → PASS', /- PASS · 后端健康检查：HTTP 200（\/healthz）/.test(out), '');
+    ok('/healthz 通了就不再探 /health', calls.length === 1, calls.join(','));
+  }
+
+  // ③ /healthz 404 但 /health 200 → PASS（旧后端仍被认出来）
+  {
+    const calls = [];
+    sandbox.fetch = async (u) => { calls.push(u); return u.endsWith('/healthz') ? { ok: false, status: 404 } : { ok: true, status: 200 }; };
+    const out = await selftest();
+    ok('/healthz 404 → /health 200 记 PASS', /- PASS · 后端健康检查：HTTP 200（\/health）/.test(out), '');
+    ok('探了两个端点', calls.length === 2, calls.join(','));
+  }
+
+  // ④ 401 仍是 FAIL（认证问题不是「没端点」）
+  {
+    sandbox.fetch = async () => ({ ok: false, status: 401 });
+    const out = await selftest();
+    ok('401 → FAIL 且说明 token', /- FAIL · 后端健康检查：HTTP 401（token 可能不对）/.test(out), '');
+  }
+
+  // ⑤ 连不上 → FAIL（这时才是后端不可用）
+  {
+    sandbox.fetch = async () => { throw new Error('fetch failed'); };
+    const out = await selftest();
+    ok('连不上 → FAIL：连不上', /- FAIL · 后端健康检查：连不上/.test(out), '');
+  }
+
+  // ⑥ self_diag / debug_export 与 selftest 同一口径（diagLines 共用）
+  {
+    sandbox.fetch = async () => ({ ok: false, status: 404 });
+    const out = await diag();
+    ok('self_diag 也写「未提供健康检查端点」+ SKIP', /后端健康：SKIP：后端可达，但未提供健康检查端点（\/healthz 404）/.test(out),
+      out.split('\n').find((l) => l.startsWith('后端健康')));
+    ok('self_diag 后端健康行不含 FAIL', !/后端健康：FAIL/.test(out), '');
+
+    sandbox.fetch = async () => ({ ok: true, status: 204 });
+    const okOut = await diag();
+    ok('self_diag 通时写「可达（HTTP 204）」', /后端健康：可达（HTTP 204（\/healthz））/.test(okOut),
+      okOut.split('\n').find((l) => l.startsWith('后端健康')));
+
+    const saved = [];
+    sandbox.fetch = async () => ({ ok: false, status: 404 });
+    const rep = String(await CHROME_HOST.makeHost({
+      getDeveloperMode: () => true,
+      getSettings: () => ({ douyinBackend: 'https://api.example.com', douyinToken: 'tok' }),
+      saveNote: (t, f) => saved.push({ t, f }),
+    }).debugTools.find((t) => t.name === 'debug_export').run({}));
+    ok('debug_export 报告里同一口径', saved.length === 1 && /未提供健康检查端点/.test(saved[0].t), rep.split('\n')[0]);
+  }
+
+  delete sandbox.fetch;
+}
+
 // ── [5] 多窗口工具 ──
 console.log('\n[5] 多窗口');
 {
@@ -500,6 +756,196 @@ console.log('\n[5] 多窗口');
   const back = String(await sw.run({ tabId: 7, focus: false }));
   ok('switch_tab 回报窗口号并说明后台接管', /窗口 #1/.test(back) && /后台接管/.test(back), back.split('\n')[0]);
 }
+
+// ── [6] tab_record：页面内录音（recordStart / recordPoll / recordStop，无需授权）──
+console.log('\n[6] tab_record（页面内录音，无需授权）');
+{
+  const resetRec = () => {
+    state.tabMuted = false;
+    state.tabUpdates.length = 0;
+    state.captureCalls.length = 0;
+    state.captureError = '';
+    state.recordPrep = null;
+    state.recordProbeSeq = null;
+    state.recordProbeIdx = 0;
+    state.recordStart = null;
+    state.pollSeq = null;
+    state.pollIdx = 0;
+    state.stopCalls = 0;
+    state.calls.length = 0;
+  };
+  const B64 = (n) => Buffer.alloc(n).toString('base64');
+  const POLL = (b64, bytes, extra) => Object.assign({
+    ok: true, state: 'recording', base64: b64 || '', bytes: bytes || 0, done: false,
+    mime: 'audio/webm;codecs=opus', currentTime: 0, duration: 60,
+  }, extra || {});
+  const DONE = (extra) => Object.assign(POLL('', 0), { state: 'stopped', done: true }, extra || {});
+  const clock = () => {
+    const sleeps = [];
+    let now = 0;
+    return {
+      sleeps,
+      now: () => now,
+      sleep: async (ms) => { sleeps.push(ms); now += Number(ms) || 0; },
+    };
+  };
+  const inj = (fn) => state.calls.filter((c) => c.func === fn);
+
+  // ① 正常：两片 → 自己结束；全程不碰 tabCapture / 不动标签页 muted / 不调旧 offscreen 录音
+  resetRec();
+  {
+    const t = clock();
+    state.pollSeq = [POLL(B64(1024), 1024, { currentTime: 5 }), DONE({ base64: B64(1024), bytes: 1024, currentTime: 60 })];
+    let legacyCalls = 0;
+    const { host } = mkHost({ extra: {
+      recordTab: async () => { legacyCalls++; return { bytes: 1 }; },
+      sleep: t.sleep, now: t.now,
+    } });
+    const byName = (n) => host.tools.find((x) => x.name === n);
+    ok('注册了 tab_record（进基础 tools，+1）', !!byName('tab_record'), 'tools=' + host.tools.length);
+    ok('tab_record 无必填参数（tabId 缺省 = 当前操作标签）',
+      Array.isArray(byName('tab_record').input_schema.required) && byName('tab_record').input_schema.required.length === 0);
+    ok('描述写明实时 1x / rate 上限 2 / 与站点无关',
+      /实时/.test(byName('tab_record').description) && /rate 最高 2/.test(byName('tab_record').description)
+      && /站点/.test(byName('tab_record').description));
+    ok('描述写明「无需任何授权」且不再以 tabCapture 为主路径',
+      /无需任何授权/.test(byName('tab_record').description)
+      && !/Chrome tabCapture \+ MediaRecorder/.test(byName('tab_record').description),
+      byName('tab_record').description.slice(0, 40));
+
+    const out = String(await byName('tab_record').run({}));
+    ok('输出「已录制 N 秒 · KB · mime」，不打印 base64',
+      out === '已录制 1 秒 · 2 KB · audio/webm;codecs=opus' && out.indexOf('base64') < 0, out);
+    eq('recordStart 只调一次，rate=1', [inj(PAGE.recordStart).length, inj(PAGE.recordStart)[0].args[0]], [1, 1]);
+    eq('每次轮询都要 1MiB 分片', inj(PAGE.recordPoll).map((c) => c.args[0]), [1048576, 1048576]);
+    eq('finally 里 recordStop 只调一次（幂等）', state.stopCalls, 1);
+    ok('三次注入都在 MAIN world（__DSH_REC 是 world 级全局）',
+      inj(PAGE.recordStart).concat(inj(PAGE.recordPoll), inj(PAGE.recordStop)).every((c) => c.world === 'MAIN'),
+      inj(PAGE.recordStart).concat(inj(PAGE.recordPoll)).map((c) => (c.func && c.func.name) + ':' + c.world).join(','));
+    eq('全程不调用 chrome.tabCapture.getMediaStreamId', state.captureCalls.length, 0);
+    eq('全程不动标签页 muted（页面内录制不需要）', state.tabUpdates.length, 0);
+    eq('旧 offscreen 录音通道不再被调用（保留但默认不使用）', legacyCalls, 0);
+    eq('每次轮询前只 sleep 一次（无残留定时器）', t.sleeps, [700, 700]);
+    ok('没有任何一次注入新开定时器/轮询仍在跑', inj(PAGE.recordPoll).length === t.sleeps.length);
+  }
+
+  // ② 参数夹取：rate 3 → 2
+  resetRec();
+  {
+    const t = clock();
+    state.pollSeq = [DONE({ base64: B64(64), bytes: 64, currentTime: 60 })];
+    const { host } = mkHost({ extra: { sleep: t.sleep, now: t.now } });
+    await host.tools.find((x) => x.name === 'tab_record').run({ rate: 3 });
+    eq('rate 夹到 2 后传给 recordStart', inj(PAGE.recordStart)[0].args[0], 2);
+  }
+
+  // ②b fromStart：显式 true 才从头录；默认不动用户当前播放位置
+  resetRec();
+  {
+    const t = clock();
+    state.pollSeq = [DONE({ base64: B64(64), bytes: 64, currentTime: 60 })];
+    const { host } = mkHost({ extra: { sleep: t.sleep, now: t.now } });
+    const tool = host.tools.find((x) => x.name === 'tab_record');
+    ok('input_schema 提供 fromStart（boolean，非必填）',
+      tool.input_schema.properties.fromStart.type === 'boolean'
+      && tool.input_schema.required.indexOf('fromStart') < 0);
+    await tool.run({ fromStart: true });
+    eq('fromStart:true → recordStart 第 2 个参数 true', inj(PAGE.recordStart)[0].args[1], true);
+    resetRec();
+    state.pollSeq = [DONE({ base64: B64(64), bytes: 64, currentTime: 60 })];
+    const t2 = clock();
+    const { host: host2 } = mkHost({ extra: { sleep: t2.sleep, now: t2.now } });
+    await host2.tools.find((x) => x.name === 'tab_record').run({});
+    eq('默认 → recordStart 第 2 个参数 false', inj(PAGE.recordStart)[0].args[1], false);
+  }
+
+  // ③ 到 maxSeconds 收尾（视频没播完也不能挂死）
+  resetRec();
+  {
+    const t = clock();
+    state.recordStart = { ok: true, mime: 'audio/webm', duration: 600 };
+    state.pollSeq = [POLL(B64(512), 512, { currentTime: 1 })];
+    const { host } = mkHost({ extra: { sleep: t.sleep, now: t.now } });
+    const out = String(await host.tools.find((x) => x.name === 'tab_record').run({ maxSeconds: 2 }));
+    eq('maxSeconds=2 → 轮询 3 次（700/1400/2100ms）后停', inj(PAGE.recordPoll).length, 3);
+    ok('按实际录制时长回报（约 2 秒），不冒充整段视频', /^已录制 2 秒/.test(out), out);
+    eq('到点也照样 recordStop', state.stopCalls, 1);
+  }
+
+  // ④ 视频播完（currentTime ≥ duration-0.5）→ 立刻收尾
+  resetRec();
+  {
+    const t = clock();
+    state.recordStart = { ok: true, mime: 'audio/webm', duration: 60 };
+    state.pollSeq = [POLL(B64(2048), 2048, { currentTime: 59.6, duration: 60 })];
+    const { host } = mkHost({ extra: { sleep: t.sleep, now: t.now } });
+    await host.tools.find((x) => x.name === 'tab_record').run({});
+    eq('currentTime ≥ duration-0.5 → 第 1 次轮询就停', inj(PAGE.recordPoll).length, 1);
+    eq('照样 recordStop', state.stopCalls, 1);
+  }
+
+  // ⑤ 超过 60MiB → 立刻停并如实报 upload-too-large（不静默截断当成功）
+  resetRec();
+  {
+    const t = clock();
+    state.recordStart = { ok: true, mime: 'audio/webm', duration: 3600 };
+    state.pollSeq = [POLL('', 61 * 1024 * 1024, { currentTime: 10 })];
+    const { host } = mkHost({ extra: { sleep: t.sleep, now: t.now } });
+    let msg = '';
+    try { await host.tools.find((x) => x.name === 'tab_record').run({}); } catch (e) { msg = String((e && e.message) || e); }
+    ok('超过 60MiB → 中文「音频过大（>60MB）」', /音频过大（>60MB）/.test(msg), msg);
+    eq('超限时只轮询一次就停', inj(PAGE.recordPoll).length, 1);
+    eq('超限也释放页面录音', state.stopCalls, 1);
+  }
+
+  // ⑥ 页面侧 __err → 中文可归因（且一定释放录音）
+  resetRec();
+  {
+    const cases = [
+      ['no-video', /没有 <video> 元素/, /播放/],
+      ['no-capture', /不支持 captureStream/, null],
+      ['no-audio-track', /没有可用音轨/, null],
+      ['no-recorder', /不支持 MediaRecorder/, null],
+    ];
+    for (const [code, re, extra] of cases) {
+      resetRec();
+      state.recordStart = { __err: code };
+      const t = clock();
+      const { host } = mkHost({ extra: { sleep: t.sleep, now: t.now } });
+      let msg = '';
+      try { await host.tools.find((x) => x.name === 'tab_record').run({}); } catch (e) { msg = String((e && e.message) || e); }
+      ok(code + ' → 中文归因', re.test(msg) && (!extra || extra.test(msg)), msg.slice(0, 60));
+      eq(code + ' → 不求 tabCapture 授权', state.captureCalls.length, 0);
+      eq(code + ' → 仍调用 recordStop 释放页面状态', state.stopCalls, 1);
+      eq(code + ' → 一次都不轮询', inj(PAGE.recordPoll).length, 0);
+    }
+  }
+
+  // ⑦ 录到 0 字节 → 中文「没录到声音」（不冒充成功）
+  resetRec();
+  {
+    const t = clock();
+    state.pollSeq = [DONE()];
+    const { host } = mkHost({ extra: { sleep: t.sleep, now: t.now } });
+    let msg = '';
+    try { await host.tools.find((x) => x.name === 'tab_record').run({}); } catch (e) { msg = String((e && e.message) || e); }
+    ok('0 字节 → 中文「没录到声音 / 空的」', /没录到声音|空的/.test(msg), msg.slice(0, 60));
+  }
+
+  // ⑧ 页面录制自己结束（ended → recorder.stop → done）→ 正常返回，不多轮询
+  resetRec();
+  {
+    const t = clock();
+    state.pollSeq = [POLL(B64(4096), 4096, { currentTime: 30 }), DONE({ currentTime: 30 })];
+    const { host } = mkHost({ extra: { sleep: t.sleep, now: t.now } });
+    const out = String(await host.tools.find((x) => x.name === 'tab_record').run({}));
+    eq('done:true 后立即收尾', inj(PAGE.recordPoll).length, 2);
+    ok('回报 4KB', /· 4 KB ·/.test(out), out);
+  }
+
+  resetRec();
+}
+
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

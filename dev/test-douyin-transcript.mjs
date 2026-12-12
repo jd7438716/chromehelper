@@ -128,9 +128,10 @@ console.log('[0] 契约（工具注册 / schema 形状）');
 {
   const env = loadHost();
   // 新增 douyin_ocr（AC1）：22 → 23（21 + save_note + douyin_ocr）；工具名集合同步加 douyin_ocr
-  eq('DOUYIN 载入后工具数 23（22 + douyin_ocr）', env.host.tools.length, 23);
+  // 新增 douyin_batch（R3）：抖音工具 +1 → 30（23 + douyin_batch + 4 页面取数 + page_wait/page_dom）
+  eq('DOUYIN 载入后工具数 31（24 + 6 页面取数 + tab_record）', env.host.tools.length, 31);
   const names = env.host.tools.filter((x) => /^douyin_/.test(x.name)).map((x) => x.name).sort();
-  eq('抖音工具集', names, ['douyin_collection', 'douyin_info', 'douyin_note', 'douyin_ocr', 'douyin_transcript']);
+  eq('抖音工具集', names, ['douyin_batch', 'douyin_collection', 'douyin_info', 'douyin_note', 'douyin_ocr', 'douyin_transcript']);
   // AC1/AC2：save_note 与抖音工具同一闸门；schema 形状锁定
   ok('save_note 在工具名单内', env.host.tools.some((x) => x.name === 'save_note'));
   const sn = (env.tool('save_note') || {}).input_schema || {};
@@ -319,6 +320,17 @@ console.log('[5] play_addr：SSR 精确命中 / DOM 兜底 / 白名单 / 无页�
   // verify F7：bytecdn 必须是点分段后缀，不能是子串（否则 notbytecdn.com / bytecdn.attacker.example 也放行）
   ok('拒绝：notbytecdn.com', !D.isAllowedPlayAddr('https://notbytecdn.com/a.mp4'));
   ok('拒绝：bytecdn.attacker.example', !D.isAllowedPlayAddr('https://bytecdn.attacker.example/a.mp4'));
+
+  // 多档 bit_rate 取最高清晰度（OCR 质量）+ 白名单由参数注入
+  const ranked = { aweme_list: [{ aweme_id: ID, video: { bit_rate: [
+    { gear_name: 'normal_540_0', play_addr: { url_list: ['https://v26-web.douyinvod.com/540.mp4'] } },
+    { gear_name: 'normal_720_0', play_addr: { url_list: ['https://v26-web.douyinvod.com/720.mp4'] } },
+    { gear_name: 'adapt_lowest_1440_1', play_addr: { url_list: ['https://v26-web.douyinvod.com/1440.mp4'] } },
+  ] } }] };
+  r = loadPage({ document: emptyDoc, window: { _ROUTER_DATA: ranked } }).PAGE.douyinPlayAddr(ID);
+  ok('多档 bit_rate 取最高清晰度', r.ok === true && /1440/.test(r.playAddr), String(r.playAddr || r.reason));
+  r = loadPage({ document: emptyDoc, window: { _ROUTER_DATA: ranked } }).PAGE.douyinPlayAddr(ID, ['example.com']);
+  ok('白名单参数生效（宿主与页面同一份规则）', r.ok === false && !r.playAddr, String(r.reason || ''));
 
   // verify F2：纯函数契约 —— ok:true 但 0 段必须按失败写 frontmatter（与正文一致）
   const emptyT = D.buildNote({ awemeId: ID, title: 't', author: 'a', type: 'video', statsKnown: false }, [], {
@@ -772,6 +784,51 @@ console.log('[13] douyin_note.embedImages：内嵌成功 / 超限跳过 / 非图
   eq('13.6 embedImages:false 同样零 fetch', envG.state.fetchCalls.length, 0);
   const mdG = (envG.state.notes[0] && envG.state.notes[0].text) || '';
   ok('13.6 默认关与 false 输出逐字节一致', mdF === mdG);
+}
+
+/* ── [14] douyin_batch：注册 / schema / buildBatchNote 组装（R4）──────────────── */
+console.log('[14] douyin_batch：注册 + urls 必填 + 系列笔记组装（目录/降级/未完成/脏输入）');
+{
+  const env = loadHost();
+  const t = env.tool('douyin_batch');
+  ok('douyin_batch 已注册', !!t);
+  eq('input_schema.required 含 urls', (t && t.input_schema && t.input_schema.required) || [], ['urls']);
+  eq('urls 是 array<string>',
+    [t.input_schema.properties.urls.type, t.input_schema.properties.urls.items.type], ['array', 'string']);
+
+  const D = env.s.DOUYIN;
+  const part = (id, title) => [
+    '---',
+    `title: "${title}"`,
+    `url: "https://www.douyin.com/video/${id}"`,
+    '---',
+    '',
+    `# ${title}`,
+    '',
+    '## 文案',
+    '',
+    `正文 ${id}`,
+    '',
+  ].join('\n');
+  const md = D.buildBatchNote([
+    { id: ID, url: 'https://www.douyin.com/video/' + ID, title: '第一条', author: '甲', md: part(ID, '第一条') },
+    { id: '7300000000000000002', url: 'https://www.douyin.com/video/7300000000000000002', title: '第二条', author: '乙', md: part('7300000000000000002', '第二条') },
+  ], { generatedAt: '2026-12-12T00:00:00.000Z', failed: [], ocr: false, transcript: true, skipped: 0 });
+  eq('目录 2 项', (md.match(/^\d+\. /gm) || []).length, 2);
+  ok('存在 ## 1. 与 ## 2.', md.indexOf('## 1. 第一条') >= 0 && md.indexOf('## 2. 第二条') >= 0);
+  ok('单条 ## 文案 降级为 ### 文案', md.indexOf('### 文案') >= 0 && !/^## 文案$/m.test(md));
+  ok('frontmatter count: 2', /^count: 2$/m.test(md));
+  ok('frontmatter source: douyin-batch', /^source: douyin-batch$/m.test(md));
+
+  const mdFail = D.buildBatchNote([
+    { id: ID, url: 'https://www.douyin.com/video/' + ID, title: '成功条', author: '甲', md: part(ID, '成功条') },
+  ], { generatedAt: '2026-12-12T00:00:00.000Z', failed: [{ input: 'https://v.douyin.com/bad', reason: '短链解析失败' }], ocr: false, transcript: false, skipped: 0 });
+  ok('有 failed → ## 未完成 + 原因', mdFail.indexOf('## 未完成') >= 0 && mdFail.indexOf('- https://v.douyin.com/bad：短链解析失败') >= 0);
+
+  let dirty = null;
+  let threw = false;
+  try { dirty = D.buildBatchNote(null, null); } catch (_) { threw = true; }
+  ok('buildBatchNote(null, null) 不抛且返回字符串', threw === false && typeof dirty === 'string', threw ? 'threw' : typeof dirty);
 }
 
 console.log('');

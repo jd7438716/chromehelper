@@ -6,7 +6,7 @@ import path from 'node:path';
 const root = process.cwd();
 const dist = path.join(root, 'dist');
 
-const COPY = ['manifest.json', 'background.js', 'sidepanel.html', 'sidepanel.css', 'sidepanel.js', 'lib', 'skills', 'icons'];
+const COPY = ['manifest.json', 'background.js', 'sidepanel.html', 'sidepanel.css', 'sidepanel.js', 'lib', 'skills', 'icons', 'offscreen.html', 'offscreen.js'];
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
@@ -24,6 +24,8 @@ const iconPaths = [
 const referenced = [
   manifest.background?.service_worker,
   manifest.side_panel?.default_path,
+  // 标签页录音的 offscreen 文档（manifest 不声明它，但 sidepanel 用 createDocument 打开）
+  'offscreen.html',
   ...iconPaths,
 ].filter(Boolean);
 

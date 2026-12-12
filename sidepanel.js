@@ -44,6 +44,7 @@
     settings: {
       apiKey: '', model: 'deepseek-flash', mode: 'agent', thinking: true, maxTokens: 4096, permission: 'standard',
       douyinBackend: 'https://douyin-helper.xiaozhai.dev', douyinToken: '',
+      developerMode: false,
     },
     sessions: [],
     currentId: null,
@@ -254,22 +255,200 @@
   const activeSkills = () => SKILLS.merge(builtinSkills, S.skills.custom, S.skills.disabled);
 
   // ───────────── 浏览器工具宿主 ─────────────
+  /** 调试日志入口（lib/debug-log.js 没加载时静默降级，绝不影响主流程） */
+  function dbgLog(entry) {
+    try {
+      if (typeof DEBUGLOG !== 'undefined' && DEBUGLOG && typeof DEBUGLOG.log === 'function') DEBUGLOG.log(entry);
+    } catch (_) {}
+  }
+
+  /**
+   * 给每个工具套一层调试日志（B2.1）：进入记「<name> 开始」，结束记耗时与 ok/err。
+   * **不改任何工具实现**；只复制工具对象、替换 run。
+   * std: STD-005 | OWASP ASVS 4.0.3 V7 | 入参经 DEBUGLOG.redact 脱敏后才落日志
+   */
+  function withDebugLog(tool) {
+    if (!tool || typeof tool.run !== 'function' || tool.__debugLogged) return tool;
+    return Object.assign({}, tool, {
+      __debugLogged: true,
+      run: async (input, ctx) => {
+        const t0 = Date.now();
+        dbgLog({ kind: 'tool', text: tool.name + ' 开始', meta: { args: input } });
+        try {
+          const out = await tool.run(input, ctx);
+          dbgLog({ kind: 'tool', text: tool.name + ' 完成 · ' + (Date.now() - t0) + 'ms · ok' });
+          return out;
+        } catch (err) {
+          const msg = String((err && err.message) || err || '').split('\n')[0];
+          dbgLog({ kind: 'tool', level: 'error', text: tool.name + ' 失败 · ' + (Date.now() - t0) + 'ms · ' + msg });
+          throw err;
+        }
+      },
+    });
+  }
+
+  // ───────────── 标签页录音（tabCapture + offscreen）─────────────
+  // 为什么：YouTube 走 MSE（blob: 直链）、CDN 限窗；抖音 SSR 无 play_addr —— 唯一与站点/出口
+  // 无关的取音频方式是「录标签页正在播放的声音」。录制本身放在 offscreen 文档里，
+  // 这样侧栏被切走 / 收起也不会打断（Chrome MV3 官方推荐的 USER_MEDIA 用法）。
+  // std: STD-001 | Chrome MV3 offscreen.createDocument | reasons 固定 ['USER_MEDIA']
+  const REC = { doc: null, pending: null };
+
+  /** lib/recorder.js 的中文文案（未加载时给兜底，绝不 ReferenceError） */
+  const recText = (code, detail) => (typeof RECORDER !== 'undefined' && RECORDER && typeof RECORDER.errorText === 'function'
+    ? RECORDER.errorText(code, detail)
+    : '标签页录音失败');
+
+  /** 懒创建 offscreen 文档；已存在就复用（并发创建时 createDocument 会报「single offscreen」，视为已存在） */
+  async function ensureOffscreen() {
+    if (REC.doc) {
+      try { await REC.doc; return true; } catch (_) { REC.doc = null; }
+    }
+    REC.doc = (async () => {
+      let exists = false;
+      try {
+        if (chrome.runtime && typeof chrome.runtime.getContexts === 'function') {
+          const list = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+          exists = Array.isArray(list) && list.length > 0;
+        }
+      } catch (_) { exists = false; }
+      if (exists) return true;
+      try {
+        await chrome.offscreen.createDocument({
+          url: 'offscreen.html',
+          reasons: ['USER_MEDIA'],
+          justification: '录制当前标签页音频用于转写',
+        });
+      } catch (e) {
+        // 已存在（另一个入口刚创建）→ 复用，不当作失败；其它错误要冒出去
+        if (!/single offscreen|already exists/i.test(String((e && e.message) || e))) throw e;
+      }
+      return true;
+    })();
+    try { await REC.doc; } catch (e) { REC.doc = null; throw e; }
+    return true;
+  }
+
+  /** base64 → Blob（不在宿主里拼字符串以外的东西；失败返回 null 由调用方报错） */
+  function b64ToBlob(b64, mime) {
+    try {
+      const bin = atob(String(b64 || ''));
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 0xff;
+      return new Blob([out], { type: mime || 'audio/webm' });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * 宿主注入：录一段标签页声音。返回 { blob, bytes, mime, seconds }。
+   * signal：宿主在「视频播完 / 到上限」时 abort → 这里给 offscreen 发 stop（可重复调用，幂等）。
+   * offscreen 文档**保留复用**（不每轮删重建；录音是低频操作，重建省不了多少，反而多一次冷启动）。
+   */
+  async function recordTab(opts) {
+    const o = opts || {};
+    if (REC.pending) throw new Error(recText('busy'));
+    const maxMs = Number(o.maxMs) > 0 ? Number(o.maxMs) : 60000;
+    await ensureOffscreen();
+    return await new Promise((resolve, reject) => {
+      const st = {
+        chunks: [],
+        startedAt: Date.now(),
+        settled: false,
+        onAbort: null,
+        finish: null,
+      };
+      const finish = (err, val) => {
+        if (st.settled) return;
+        st.settled = true;
+        REC.pending = null;
+        try { if (st.onAbort && o.signal) o.signal.removeEventListener('abort', st.onAbort); } catch (_) {}
+        if (err) reject(err); else resolve(val);
+      };
+      st.finish = finish;
+      st.onAbort = () => {
+        try { chrome.runtime.sendMessage({ target: 'offscreen', type: 'stop' }); } catch (_) {}
+      };
+      REC.pending = st;
+      if (o.signal) {
+        if (o.signal.aborted) { st.onAbort(); }
+        else o.signal.addEventListener('abort', st.onAbort);
+      }
+      try {
+        chrome.runtime.sendMessage({
+          target: 'offscreen',
+          type: 'start',
+          streamId: String(o.streamId || ''),
+          mimeType: o.mimeType || '',
+          maxMs: maxMs,
+        });
+      } catch (e) {
+        finish(new Error('录音通道不可用：扩展页与 offscreen 通信失败。'));
+      }
+    });
+  }
+
+  // offscreen → 扩展页：收分片 / 结束 / 错误（同一份监听器，按 from 过滤）
+  try {
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (!msg || typeof msg !== 'object' || msg.from !== 'offscreen') return;
+      const st = REC.pending;
+      if (!st || st.settled) return;
+      if (msg.type === 'chunk') {
+        st.chunks.push(String(msg.data == null ? '' : msg.data));
+        return;
+      }
+      if (msg.type === 'error') {
+        st.finish(new Error(String(msg.message || '录音失败')));
+        return;
+      }
+      if (msg.type === 'done') {
+        const b64 = msg.base64 != null ? String(msg.base64) : st.chunks.join('');
+        const mime = String(msg.mime || 'audio/webm');
+        const blob = b64ToBlob(b64, mime);
+        if (!blob) { st.finish(new Error('录音数据解码失败：这段音频没有正确回传，请重试。')); return; }
+        const bytes = Number(msg.bytes) || blob.size || 0;
+        const secs = Number(msg.seconds);
+        st.finish(null, {
+          blob: blob,
+          bytes: bytes,
+          mime: mime,
+          seconds: Number.isFinite(secs) && secs >= 0 ? Math.round(secs) : Math.max(0, Math.round((Date.now() - st.startedAt) / 1000)),
+        });
+      }
+    });
+  } catch (_) {}
+
   const host = CHROME_HOST.makeHost({
     getSiteRule: (h) => S.rules[h] || 'ask',
     getTier: () => S.settings.permission || 'standard',
     requestApproval: (toolUse, meta) => askApproval(toolUse, meta),
-    onLog: (e) => { if (e && e.text) appendNotice(e.text, e.level); },
+    // 入队提示也进调试日志（kind:'note'）：用户看到的每一行「提示」在时间线里都能对上
+    onLog: (e) => {
+      if (e && e.text) dbgLog({ kind: 'note', level: e.level === 'error' || e.level === 'warn' ? e.level : 'info', text: e.text });
+      if (e && e.text) appendNotice(e.text, e.level);
+    },
     // video_note 用：把生成的 Markdown 当作下载导出（同会话导出那条通道，不新增权限）
     saveNote: (text, filename) => downloadText(text, filename),
     // 抖音逐字稿用：每次调用都读当前设置（不缓存），token 变化只影响下一次调用
     // std: STD-046 | 项目分层约定 | 宿主不直接读 storage；配置由 UI 注入
     getDouyinBackend: () => ({ base: S.settings.douyinBackend, token: S.settings.douyinToken }),
+    // 页面取数 / 自检 / DevTools 桥（P0/P1/P2）：配置与下载能力都由 UI 注入，宿主不直接读 storage
+    getSettings: () => S.settings,
+    getDeveloperMode: () => !!S.settings.developerMode,
+    saveImage: (dataUrl, filename) => downloadImage(dataUrl, filename),
+    // 标签页录音（tab_record / 逐字稿的录音兜底）：streamId 由宿主取，真正录在 offscreen 文档
+    recordTab: (spec) => recordTab(spec),
   });
 
   function buildTools() {
     const key = S.settings.apiKey;
     return [
       ...host.tools,
+      ...(S.settings.developerMode ? (host.cdpTools || []) : []),
+      // debug_* 五个只在开发者模式可见（与 cdpTools 同构）；关着时工具列表里根本不存在
+      ...(S.settings.developerMode ? (host.debugTools || []) : []),
       {
         name: 'load_skill',
         description: '取某个 Skill 的完整步骤与站点知识。系统提示词里只列了名字和适用条件，要按 skill 执行必须先调用它。',
@@ -303,7 +482,7 @@
           return `标题: ${data.title || '(无)'}\n\n${String(data.content || '').slice(0, 8000)}`;
         },
       },
-    ];
+    ].map(withDebugLog);
   }
 
   // ───────────── 渲染：历史消息 ─────────────
@@ -792,6 +971,33 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
+  /** 图片下载（与 downloadText 同构）：dataURL → Blob，不新增权限、不做网络请求 */
+  function downloadImage(dataUrl, filename) {
+    const s = String(dataUrl || '');
+    const comma = s.indexOf(',');
+    let blob;
+    try {
+      const meta = comma >= 0 ? s.slice(5, comma) : '';
+      const mime = (meta.split(';')[0] || 'image/png').trim() || 'image/png';
+      const b64 = comma >= 0 ? s.slice(comma + 1) : '';
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      blob = new Blob([bytes], { type: mime });
+    } catch (_) {
+      blob = new Blob([s], { type: 'image/png' });
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
   function exportSessions(list, label) {
     if (!list || !list.length) return;
     const md = list.map((s) => SESSION_TOOLS.toMarkdown(s, { model: S.settings.model })).join('\n---\n\n');
@@ -1234,6 +1440,7 @@
     $('#cfgMaxTokens').value = S.settings.maxTokens || 4096;
     $('#cfgThinking').checked = S.settings.thinking !== false;
     $('#cfgPerm').value = S.settings.permission || 'standard';
+    $('#cfgDevMode').checked = !!S.settings.developerMode;
     $('#cfgPriceIn').value = S.settings.priceIn != null ? S.settings.priceIn : '';
     $('#cfgPriceOut').value = S.settings.priceOut != null ? S.settings.priceOut : '';
     // 抖音逐字稿配置：token 永不回填完整值，只回填「已保存（前 6 位）」掩码占位（brief 未决：只显示前 6 位），
@@ -1258,6 +1465,7 @@
     S.settings.maxTokens = Number($('#cfgMaxTokens').value) || 4096;
     S.settings.thinking = $('#cfgThinking').checked;
     S.settings.permission = $('#cfgPerm').value || 'standard';
+    S.settings.developerMode = $('#cfgDevMode').checked;
     const pin = $('#cfgPriceIn').value.trim();
     const pout = $('#cfgPriceOut').value.trim();
     S.settings.priceIn = pin === '' ? null : Math.max(0, Number(pin) || 0);
@@ -1674,6 +1882,14 @@
 
   // ───────────── 启动 ─────────────
   (async function init() {
+    // 调试日志：先接持久化再读回（失败静默；没有 chrome.storage 时退化纯内存）
+    // std: STD-005 | OWASP ASVS 4.0.3 V7 | 只写本机 storage.local，日志已脱敏
+    try {
+      if (typeof DEBUGLOG !== 'undefined' && DEBUGLOG) {
+        DEBUGLOG.attachPersistence({ storage: chrome.storage.local });
+        await DEBUGLOG.restore();
+      }
+    } catch (_) {}
     try {
       const mf = chrome.runtime.getManifest && chrome.runtime.getManifest();
       if (mf && mf.version) $('#ver').textContent = 'v' + mf.version;

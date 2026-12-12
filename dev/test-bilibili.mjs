@@ -557,10 +557,10 @@ console.log('\n[7] 宿主层：工具注册 / 短链 / 身份 / 转写 / OCR / �
     }
   }
 
-  // 工具注册：独立闸门
-  eq('只加载 bilibili → 20 个工具', loadHost().host.tools.length, 20);
-  eq('不带 bilibili / douyin → 17 个工具', loadHost({ bilibili: false, douyin: false }).host.tools.length, 17);
-  eq('douyin + bilibili → 26 个工具', loadHost({ douyin: true }).host.tools.length, 26);
+  // 工具注册：独立闸门（基础 24 = 21 + page_wait / page_dom + tab_record）
+  eq('只加载 bilibili → 27 个工具', loadHost().host.tools.length, 27);
+  eq('不带 bilibili / douyin → 24 个工具', loadHost({ bilibili: false, douyin: false }).host.tools.length, 24);
+  eq('douyin + bilibili → 34 个工具', loadHost({ douyin: true }).host.tools.length, 34);
   ok('bili_info / bili_note 已注册', ['bili_info', 'bili_note'].every((n) => !!loadHost().tool(n)));
 
   {

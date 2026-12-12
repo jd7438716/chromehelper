@@ -115,6 +115,12 @@
         </select>
       </label>
 
+      <label class="check">
+        <input type="checkbox" id="cfgDevMode" />
+        <span>开发者模式（DevTools 桥）：允许读取接口响应体、控制台与整页截图</span>
+      </label>
+      <p class="note">开启后，助手在执行需要它的操作时会临时接管当前标签页（最多 60 秒空闲自动释放）。接管期间浏览器顶部会出现「正在调试此浏览器」提示条，可随时点 Cancel 结束。</p>
+
       <details class="rules">
         <summary>站点规则（提交类操作是否放行）</summary>
         <div class="rule-add">
@@ -196,11 +202,15 @@ requires: [browser_snapshot]
   <script src="lib/session-tools.js"></script>
   <script src="lib/compact.js"></script>
   <script src="lib/video.js"></script>
+  <!-- 调试日志必须在 lib/cdp.js 之前：CDP 的 attach/detach/send 失败采集点依赖 g.DEBUGLOG -->
+  <script src="lib/debug-log.js"></script>
+  <script src="lib/cdp.js"></script>
   <script src="lib/page-fns.js"></script>
   <script src="lib/douyin.js"></script>
   <script src="lib/bilibili.js"></script>
   <script src="lib/notes.js"></script>
   <script src="lib/notes-store.js"></script>
+  <script src="lib/recorder.js"></script>
   <script src="lib/host-chrome.js"></script>
   <script src="lib/deepseek.js"></script>
   <script src="lib/agent.js"></script>
