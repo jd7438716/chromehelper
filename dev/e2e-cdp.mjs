@@ -5,7 +5,7 @@
 // 边界：只读验证，不改 lib/ · sidepanel.* · manifest.json；不碰用户正在用的 Chrome（固定 9345 + 临时 profile）。
 // 用法: node dev/e2e-cdp.mjs
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, mkdir, appendFile, access } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, appendFile, access, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { findExtensionId, openPanelPage, DIST_DIR } from './ext-id.mjs';
@@ -198,9 +198,15 @@ try {
   await record('S2 侧栏页可连（chrome.tabs 可用）', true, opened.target.url);
 
   /* ══ A 组：扩展面 ══ */
-  await check('A1 manifest version = 0.9.5', async () => {
+  // 版本断言不写死：读 build 产物 dist/manifest.json，再与运行中的扩展比对。
+  // 读不到就直接失败并提示先 build（避免「忘了 build」被误读成代码错）。
+  const manifestFile = path.join(DIST_DIR, 'manifest.json');
+  let wantVersion = '';
+  try { wantVersion = String(JSON.parse(await readFile(manifestFile, 'utf8')).version || '').trim(); } catch (_) { wantVersion = ''; }
+  await check('A1 manifest version = dist/manifest.json', async () => {
+    if (!wantVersion) return { pass: false, actual: '读不到 ' + manifestFile + '（先跑 node dev/build.mjs）' };
     const v = await pv('chrome.runtime.getManifest().version');
-    return { pass: v === '0.9.5', actual: JSON.stringify(v) };
+    return { pass: String(v) === wantVersion, actual: JSON.stringify(v) + ' ⇄ ' + JSON.stringify(wantVersion) };
   });
 
   await check('A2 manifest.permissions 含 debugger', async () => {

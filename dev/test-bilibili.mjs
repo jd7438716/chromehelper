@@ -1709,6 +1709,21 @@ console.log('\n[15] 多 P：页范围纯函数 / BV#cid 去重 / 宿主批量流
     ok('AC4/F3 真登录 → 停在第 2 页', r.ok === true && touched.indexOf(4) < 0, JSON.stringify(touched));
     ok('AC4/F3 摘要「未尝试 2」= 熔断后剩余页', /未尝试 2/.test(r.out), r.out && r.out.split('\n')[1]);
     ok('AC4/F3 md 写「后续 2 页未尝试」', env.state.notes[0].text.indexOf('后续 2 页未尝试') >= 0);
+    // std: STD-004 | RFC 2119/8174 | 真熔断（登录）仍写对应原因，不被 limit 默认串顶替
+    ok('AC2/F3 真熔断未尝试行仍写原因（需要登录）',
+      env.state.notes[0].text.indexOf('需要登录') >= 0);
+  }
+
+  /* 回归锁（AC2）：只因 limit 到顶而没跑的页不得写「已停止」，改写 limit 语义（留待下次） */
+  {
+    const six = [1, 2, 3, 4, 5, 6].map((n) => ({ cid: String(n), page: n, part: 'P' + n }));
+    const env = mkBiliHost({ base: '', token: '', pages: six });
+    const r = await runBiliTool(env, 'bili_batch', { url: BV, limit: 2 });
+    const md = (env.state.notes[0] || {}).text || '';
+    const line = md.split('\n').find((l) => l.indexOf('页未尝试') >= 0) || '';
+    // std: STD-014 | 项目测试口径 | 断言可判真假：limit 语义命中且不含「已停止」
+    ok('AC2/F3 limit-only：未尝试行写 limit 语义且不含「已停止」',
+      r.ok === true && /limit|留待下次/.test(line) && line.indexOf('已停止') < 0, line);
   }
 
   /* 回归锁（verify F2）：batch 开了 ocr 就必须把画面文字 / 截图落进同一份 md（成本已付，结果不许丢） */

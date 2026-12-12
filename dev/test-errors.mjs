@@ -86,6 +86,9 @@ console.log('\n[1] classify：6 类 × 真实样本（kind / next / message）')
     // ── content ──
     [D.errorText('transcript-empty'), 'content', K.NEXT.content, '返回 0 段'],
     [B.errorText('comments'), 'content', '等评论区加载后再重试', '评论没取到'],
+    // std: STD-014 | 项目测试口径 | 样本用 errorText 现场生成（单源），只增断言
+    [B.errorText('page-range'), 'content', { contains: 'pStart' }, '页范围不合法'],
+    [B.errorText('batch-empty'), 'content', { contains: 'reset' }, '没有可处理的页'],
     [V.errorText('transcript-skipped'), 'site', '改用标签页录音兜底重试', '没有字幕轨道'],
     // ── unknown（errorText 的 default 分支 = 既有代码的真实现象）──
     [D.errorText('__no-such-code__'), 'unknown', K.NEXT.unknown, '未知原因'],
@@ -247,6 +250,7 @@ console.log('\n[6] table() / kinds() / README 排障表同源');
     'ocr-unavailable', 'ocr-auth', 'ocr-rate', 'ocr-server', 'ocr-timeout', 'ocr-empty',
     'no-play-addr', 'blocked-domain', 'cancelled', 'capture-permission', 'unsupported',
     'media-http', 'media-network', 'upload-auth', 'upload-too-large', 'not-list', 'list-empty',
+    'page-range', 'batch-empty',
   ];
   const missing = must.filter((c) => !t[c]);
   eq('主 code 全部登记在表里', missing, []);

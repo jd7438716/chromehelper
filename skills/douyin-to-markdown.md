@@ -78,6 +78,8 @@ requires: [douyin_info, douyin_note, douyin_batch, douyin_collection, douyin_tra
 - 进度记在本机：再跑同一批会**跳过已完成**；`reset:true` 清空这批断点重来。
 - 单条失败**不中断**；连续 3 条失败或被风控 / 需要登录 → 立即停止，已完成部分仍落成一份 `.md`。
 - 逐字稿 / 画面文字与 `douyin_note` 同一套 auto 规则（配了后端 token 才请求）；**全部失败**时不落盘，直接中文报错。
+- **批量不录音**：`douyin_batch` / `douyin_collection` 的条目没有 `record` 字段，直链（含详情接口兜底）取不到就只记失败原因；实时录音的成本 × 条数不可接受，确实需要某一条的逐字稿时用 `douyin_transcript({ url, record:true })` 单独补。
+- 每条摘要带来源与原因：成功写「逐字稿 N 段（`detail-api` / `ssr-*` / `dom` / `record(Ns)`）」，0 段写「（未取到：<原因前 60 字>）」。
 - 交付的是**一份系列笔记**（`## 目录` + 每条 `## N.` 小节 + 末尾 `## 未完成`），不会逐条弹多个文件。
 
 ## 逐字稿（需要后端）
@@ -87,6 +89,16 @@ requires: [douyin_info, douyin_note, douyin_batch, douyin_collection, douyin_tra
 
 - **先配置**：侧栏 ⚙ 里填「抖音助手后端地址（默认 `https://douyin-helper.xiaozhai.dev`）+ token」；没配时不发任何请求，笔记正文只写一行固定提醒：
   `逐字稿：未配置抖音助手后端（设置里填地址与 token 后可自动生成）`（此时 frontmatter 是 `transcript: false` + `transcript_language: ""`）。
+- **播放地址从哪来**（2026-12-12 起抖音作品页 SSR 已无 `play_addr`、`<video>` 是 MSE 的 `blob:`）：
+  ① 作品页 SSR / `<video>` 当前地址（老页面仍可用）→ ② **页面内同源调 `/aweme/v1/web/aweme/detail/`** 取 `aweme_detail.video.play_addr`（自动，需在页面里带登录态，宿主不带 cookie）；
+  工具输出与批量摘要会标注来源（`ssr-*` / `dom` / `detail-api` / `record(Ns)`）。
+- **`douyin_transcript` 的 `record` 三态**（**只有这一个工具会录音**）：
+  - **未传 / auto**：不录音。拿不到直链就只报原因（并指路），零副作用。
+  - **`record:true`**：直链（含详情接口）都拿不到时，改用 `<video>.captureStream()` **录这个页面正在播放的声音** → `POST /v1/upload`（webm）→ 同一条轮询。
+    **从视频开头录**：会先把播放进度归零再录（逐字稿要的是整段；不 seek 只会录到用户已经播到的那一段），**录完停在结尾**（播放位置已被移到视频末尾）。
+    **实时成本：录 N 秒就等 N 秒**（10 分钟视频 ≈ 10 分钟，单次上限 900 秒）；要求**这个作品页能播**（会自动开始播放、临时解除元素静音，结束后复原 muted / 倍速 / 暂停状态）；音频只在内存里分片回传，不落盘。
+  - **`record:false`**：强制不录音（与未传同效，用于显式声明）。
+  - **只在用户明确要逐字稿时用**：`douyin_note` 默认 auto **不会**录音（笔记是「顺带带上逐字稿」，不值得实时成本）；批量/合集**一律不录音**。
 - **要停用**：⚙ 里勾「清除已保存的 token」再保存（输入框留空是「保留旧值」，不会清掉）。
 - **发什么**：浏览器里已拿到的播放直链 + `lang:"zh"`，`credentials:'omit'`（不带 cookie / 账号）；token 只走请求头，服务端那份在 mf01 `~/douyin-helper/.env`。
 - **留在哪**：转写文本只写进本机 `.md`；扩展不缓存、不上报遥测。
@@ -173,7 +185,7 @@ requires: [douyin_info, douyin_note, douyin_batch, douyin_collection, douyin_tra
 | 画面 OCR 认证失败（401） | token 不对或已失效 | 到 ⚙ 更新 token 再试（不自动重试） |
 | 画面 OCR 限流（429） | 请求太频繁 | 稍后再试，不要连续刷（不自动重试） |
 | 画面文字超时 | 等待超过 180 秒预算 | 任务可能仍在后端运行，稍后再试；不会重复提交 |
-| 没拿到播放地址 | 页面还没加载视频 / 地址域名不在白名单 | 先在页面上点一下播放，让视频加载出来再试；不猜 URL |
+| 没拿到播放地址 | 作品页把视频交给 MSE 流式播放（页面里没有可直接下发的视频地址），内嵌数据（SSR）里也没有 `play_addr` | 工具已自动改走页面内同源的 `/aweme/v1/web/aweme/detail/` 取地址；仍取不到时，用户**明确要逐字稿**就改用 `douyin_transcript({ record:true })` 录页面声音转写（**从开头录**，实时 ≈ 视频时长）；**不要**用标题/评论代替逐字稿，也不要猜 URL |
 | 后端返回 0 段 | 静音 / 纯音乐 / 模型没识别到 | 说清楚「这不代表没有语音」，不要写成没有语音 |
 
 **任何一条失败都不许用标题、封面、评论区去编造视频内容。** 文案缺失就写"（无文案）"。

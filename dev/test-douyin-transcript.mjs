@@ -30,10 +30,11 @@ const ok = (name, cond, extra) => {
   else { fail++; console.log('  ✗ ' + name + (extra ? '  → ' + extra : '')); }
 };
 
-const [douyinCode, pageCode, hostCode] = await Promise.all([
+const [douyinCode, pageCode, hostCode, videoCode] = await Promise.all([
   readFile('lib/douyin.js', 'utf8'),
   readFile('lib/page-fns.js', 'utf8'),
   readFile('lib/host-chrome.js', 'utf8'),
+  readFile('lib/video.js', 'utf8'),
 ]);
 
 const resp = (status, body) => ({
@@ -87,6 +88,9 @@ function loadHost(cfg = {}) {
   };
   const s = {
     console, URL, setTimeout, clearTimeout, AbortController,
+    // 录音兜底链路要用 Node 的同名全局（vm context 里没有浏览器/Node 全局）：
+    // recordTabAudio 造 Blob、ytUploadAudio 用 FormData、分片解码用 atob。属新增，不改既有用例行为。
+    Blob, FormData, atob,
     fetch: async (u, i) => {
       state.fetchCalls.push({ u: String(u), i: i || {} });
       if (cfg.fetchImpl) return cfg.fetchImpl(String(u), i || {}, state);
@@ -96,6 +100,10 @@ function loadHost(cfg = {}) {
   };
   s.globalThis = s;
   vm.createContext(s);
+  // 录音兜底链路复用 ytUploadAudio / ytPollTranscribeJob（lib/host-chrome.js 里的上传+轮询），
+  // 它们依赖 lib/video.js 的纯函数层 → 只有显式 withVideo 的组才加载真文件（会在该 env 里注册 youtube_* 工具，
+  // 工具数断言在别组，不受影响；用真代码而不是桩，避免测桩）。
+  if (cfg.withVideo) vm.runInContext(videoCode, s);
   for (const f of [douyinCode, pageCode, hostCode]) vm.runInContext(f, s);
   const host = s.CHROME_HOST.makeHost({
     getDouyinBackend: () => ({
@@ -829,6 +837,204 @@ console.log('[14] douyin_batch：注册 + urls 必填 + 系列笔记组装（目
   let threw = false;
   try { dirty = D.buildBatchNote(null, null); } catch (_) { threw = true; }
   ok('buildBatchNote(null, null) 不抛且返回字符串', threw === false && typeof dirty === 'string', threw ? 'threw' : typeof dirty);
+}
+
+/* ── [15] 播放地址详情接口兜底 + record 三态（录音兜底）────────────────────────
+ * 背景（2026-12-12 实测）：抖音作品页 SSR 已无 play_addr，`<video>.currentSrc` 是 MSE 的 blob:，
+ * 直链取不到。第 1 项改动 = 页面内同源调 /aweme/v1/web/aweme/detail/ 取 play_addr（详情兜底）；
+ * 第 2 项 = 用户显式 record:true 时录页面声音上传转写（实时成本，默认关）。
+ * std: STD-053 | 项目测试口径（测试即契约，只追加断言）| 整组新增，既有断言一条未改
+ * std: STD-006 | OWASP Top 10 2021 A02 | 断言 token 只进 Authorization 头、不进 URL / 输出
+ */
+console.log('[15] 详情接口兜底（detail-api）+ record 三态（录音兜底）');
+{
+  /* 12.0 页面层：PAGE.douyinDetailPlayAddr（async / 身份 / 白名单 / 失败分类） */
+  const loadDetailPage = (fetchImpl) => {
+    let calls = 0;
+    const s = {
+      console, URL, encodeURIComponent,
+      fetch: (u, i) => { calls++; return fetchImpl(u, i); },
+    };
+    s.window = {};
+    s.document = { querySelector: () => null, querySelectorAll: () => [] };
+    s.location = { href: 'https://www.douyin.com/video/' + ID };
+    s.globalThis = s;
+    vm.createContext(s);
+    vm.runInContext(pageCode, s);
+    return { s, calls: () => calls };
+  };
+  const jsonRes = (status, body) => ({ ok: status >= 200 && status < 300, status: status, json: async () => body });
+  const detailBody = (id, video) => ({ aweme_detail: video === undefined ? { aweme_id: id } : { aweme_id: id, video: video } });
+  const GOOD = 'https://v3-web.douyinvod.com/detail.mp4';
+
+  let page = loadDetailPage(async () => jsonRes(200, detailBody(ID, { play_addr: { url_list: [GOOD] } })));
+  let d = await page.s.PAGE.douyinDetailPlayAddr(ID, null);
+  ok('15.0 详情接口成功：ok + source=detail-api + 直链', d.ok === true && d.source === 'detail-api' && d.playAddr === GOOD,
+    JSON.stringify(d).slice(0, 90));
+  ok('15.0 回带 awemeId 与 debug.status', d.awemeId === ID && d.debug.status === 200);
+
+  d = await loadDetailPage(async () => jsonRes(200, detailBody('7300000000000000009', { play_addr: { url_list: [GOOD] } })))
+    .s.PAGE.douyinDetailPlayAddr(ID, null);
+  ok('15.0 身份不符 → mismatch 且不回直链', d.ok === false && d.reason === 'mismatch' && !d.playAddr, String(d.reason));
+
+  d = await loadDetailPage(async () => jsonRes(200, detailBody(ID, { play_addr: { url_list: ['https://evil.example.com/x.mp4'] } })))
+    .s.PAGE.douyinDetailPlayAddr(ID, null);
+  ok('15.0 白名单外 → blocked-domain 且不回直链', d.ok === false && d.reason === 'blocked-domain' && !d.playAddr);
+
+  page = loadDetailPage(async () => jsonRes(200, detailBody(ID, { play_addr: { url_list: [GOOD] } })));
+  d = await page.s.PAGE.douyinDetailPlayAddr('', null);
+  ok('15.0 无 id → no-id 且零请求', d.ok === false && d.reason === 'no-id' && page.calls() === 0);
+
+  d = await loadDetailPage(async () => jsonRes(200, {})).s.PAGE.douyinDetailPlayAddr(ID, null);
+  ok('15.0 响应里没有 aweme_detail → detail-empty', d.ok === false && d.reason === 'detail-empty');
+  d = await loadDetailPage(async () => jsonRes(403, {})).s.PAGE.douyinDetailPlayAddr(ID, null);
+  ok('15.0 403 → detail-http（带状态码）', d.ok === false && d.reason === 'detail-http' && d.debug.status === 403);
+  d = await loadDetailPage(async () => { throw new Error('net down'); }).s.PAGE.douyinDetailPlayAddr(ID, null);
+  ok('15.0 网络失败 → detail-network（不抛）', d.ok === false && d.reason === 'detail-network');
+  d = await loadDetailPage(async () => jsonRes(200, detailBody(ID, {}))).s.PAGE.douyinDetailPlayAddr(ID, null);
+  ok('15.0 详情里没有 video → no-play-addr', d.ok === false && d.reason === 'no-play-addr');
+  const LOW = 'https://v3-web.douyinvod.com/540.mp4';
+  const HIGH = 'https://v3-web.douyinvod.com/1080.mp4';
+  d = await loadDetailPage(async () => jsonRes(200, detailBody(ID, {
+    bit_rate: [
+      { gear_name: 'normal_540_0', play_addr: { url_list: [LOW] } },
+      { gear_name: 'normal_1080_0', play_addr: { url_list: [HIGH] } },
+    ],
+  }))).s.PAGE.douyinDetailPlayAddr(ID, null);
+  ok('15.0 bit_rate 按清晰度取最高档', d.ok === true && d.playAddr === HIGH && d.quality === 'normal_1080_0', d.quality);
+  // 自包含闸门：注入函数源码里不得出现宿主标识符（executeScript 只序列化函数自身）
+  const detailSrc = String(page.s.PAGE.douyinDetailPlayAddr);
+  ok('15.0 页面函数自包含（不引用 DOUYIN/宿主常量）', !/DOUYIN\.|[^a-zA-Z]PAGE\./.test(detailSrc));
+
+  /* 12.1 detail-api 兜底成功：play 失败 → detail 成功 → 仍 POST {play_addr, lang} */
+  const envDetail = loadHost({
+    inject: (req) => {
+      const n = req.func && req.func.name;
+      if (n === 'douyinPlayAddr') return { ok: false, reason: 'blocked-domain', debug: { candidates: [{ host: 'douyin.com', ok: false }] } };
+      if (n === 'douyinDetailPlayAddr') {
+        return { ok: true, playAddr: PLAY, source: 'detail-api', host: 'v3-web.douyinvod.com', quality: 'normal_720_0', awemeId: ID, debug: { status: 200 } };
+      }
+      return { ok: true, playAddr: PLAY, source: 'dom' };
+    },
+    fetchImpl: (u) => {
+      if (u.endsWith('/v1/transcribe')) return resp(202, { jobId: 'jd' });
+      return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 3, text: '详情兜底' }] });
+    },
+  });
+  const rDetail = await runTool(envDetail, 'douyin_transcript', { url: ID });
+  ok('15.1 详情兜底成功', rDetail.ok === true, rDetail.ok ? '' : rDetail.msg);
+  ok('15.1 输出标注来源 detail-api', typeof rDetail.out === 'string' && rDetail.out.indexOf('detail-api') >= 0);
+  eq('15.1 注入顺序 play → detail',
+    envDetail.state.injectCalls.map((c) => c.name), ['douyinPlayAddr', 'douyinDetailPlayAddr']);
+  eq('15.1 detail 注入也走 MAIN 世界',
+    envDetail.state.injectCalls.filter((c) => c.name === 'douyinDetailPlayAddr').map((c) => c.world), ['MAIN']);
+  const dPost = envDetail.state.fetchCalls[0] || { u: '', i: {} };
+  eq('15.1 POST 仍在 /v1/transcribe', dPost.u, BASE + '/v1/transcribe');
+  eq('15.1 POST body 仍是 {play_addr, lang}', JSON.parse((dPost.i && dPost.i.body) || '{}'), { play_addr: PLAY, lang: 'zh' });
+  ok('15.1 输出不含 token', typeof rDetail.out === 'string' && rDetail.out.indexOf(TOKEN) < 0);
+
+  /* 12.2 detail 也失败 → 原文案 + detail 归因（reason + 状态码），零外发 */
+  const envBoth = loadHost({
+    inject: (req) => {
+      const n = req.func && req.func.name;
+      if (n === 'douyinDetailPlayAddr') return { ok: false, reason: 'detail-empty', debug: { status: 200 } };
+      return { ok: false, reason: 'no-play-addr', debug: { probed: ['video.play_addr.url_list'] } };
+    },
+  });
+  const rBoth = await runTool(envBoth, 'douyin_transcript', { url: ID });
+  ok('15.2 两段都失败 → 抛「没拿到播放地址」', rBoth.ok === false && rBoth.msg.indexOf('没拿到播放地址') >= 0,
+    rBoth.msg && rBoth.msg.slice(0, 60));
+  ok('15.2 摘要带 detail 归因（detail-empty(HTTP 200)）', rBoth.ok === false && rBoth.msg.indexOf('detail-empty(HTTP 200)') >= 0,
+    rBoth.msg && rBoth.msg.slice(0, 160));
+  ok('15.2 错误里不含 token', rBoth.ok === false && rBoth.msg.indexOf(TOKEN) < 0);
+  eq('15.2 拿不到地址 → 零后端请求', envBoth.state.fetchCalls.length, 0);
+  eq('15.2 detail 只试一次', envBoth.state.injectCalls.filter((c) => c.name === 'douyinDetailPlayAddr').length, 1);
+
+  /* 12.3 record:true → 录音兜底：recordStart → POST /v1/upload → 轮询 done */
+  const envRec = loadHost({
+    // 录音兜底要复用 VIDEO 的上传/轮询实现 → 这一组加载真 lib/video.js
+    withVideo: true,
+    inject: (req) => {
+      const n = req.func && req.func.name;
+      if (n === 'douyinPlayAddr' || n === 'douyinDetailPlayAddr') return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+      if (n === 'recordStart') return { ok: true, mime: 'audio/webm', duration: 4, playbackRate: 1 };
+      if (n === 'recordPoll') return { ok: true, base64: 'QUJD', bytes: 3, state: 'recording', done: false, currentTime: 4.2, duration: 4 };
+      if (n === 'recordStop') return { ok: true, state: 'stopped' };
+      return { ok: true, playAddr: PLAY, source: 'dom' };
+    },
+    fetchImpl: (u) => {
+      if (u.endsWith('/v1/upload')) return resp(202, { jobId: 'u1' });
+      return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 5, text: '录音转写' }] });
+    },
+  });
+  const rRec = await runTool(envRec, 'douyin_transcript', { url: ID, record: true });
+  ok('15.3 record:true 兜底成功', rRec.ok === true, rRec.ok ? '' : String(rRec.msg).slice(0, 120));
+  ok('15.3 注入过 recordStart', envRec.state.injectCalls.some((c) => c.name === 'recordStart'),
+    JSON.stringify(envRec.state.injectCalls.map((c) => c.name)));
+  ok('15.3 recordStart 走 MAIN 世界（__DSH_REC 是 world 级全局）',
+    envRec.state.injectCalls.filter((c) => c.name === 'recordStart').map((c) => c.world).join(',') === 'MAIN',
+    JSON.stringify(envRec.state.injectCalls.map((c) => c.name + ':' + c.world)));
+  // 逐字稿要整段：必须 fromStart=true（recordStart(rate, fromStart) 的第二参数），
+  // 否则只会录到「用户已经播到的那一段」，时间戳与内容都缺前半截。
+  eq('15.3 recordStart 从视频开头录（rate=1, fromStart=true）',
+    (envRec.state.injectCalls.find((c) => c.name === 'recordStart') || {}).args, [1, true]);
+  const upCall = envRec.state.fetchCalls.find((c) => c.u.endsWith('/v1/upload')) || { u: '', i: {} };
+  eq('15.3 上传到 /v1/upload', upCall.u, BASE + '/v1/upload');
+  ok('15.3 上传带 Bearer 头', /Bearer\s+\S+/i.test(JSON.stringify(upCall.i.headers || {})));
+  ok('15.3 上传 URL 不含 token', upCall.u.indexOf(TOKEN) < 0);
+  ok('15.3 轮询到 /v1/jobs/u1', envRec.state.fetchCalls.some((c) => c.u === BASE + '/v1/jobs/u1'));
+  ok('15.3 输出标注来源 record', typeof rRec.out === 'string' && rRec.out.indexOf('record(') >= 0,
+    String(rRec.out).split('\n')[0]);
+  ok('15.3 输出含转写段', typeof rRec.out === 'string' && rRec.out.indexOf('段数：1') >= 0);
+  ok('15.3 输出不含 token', typeof rRec.out === 'string' && rRec.out.indexOf(TOKEN) < 0);
+
+  /* 12.4 record 未传 / false → 零录音、抛原错误 */
+  for (const [label, input] of [['未传', { url: ID }], ['record:false', { url: ID, record: false }]]) {
+    const envNo = loadHost({
+      inject: (req) => ({ ok: false, reason: 'no-play-addr', debug: { status: 200 } }),
+    });
+    const rNo = await runTool(envNo, 'douyin_transcript', input);
+    ok('15.4 ' + label + ' → 抛原「没拿到播放地址」', rNo.ok === false && rNo.msg.indexOf('没拿到播放地址') >= 0,
+      rNo.msg && rNo.msg.slice(0, 50));
+    eq('15.4 ' + label + ' → 零 recordStart 注入',
+      envNo.state.injectCalls.filter((c) => c.name === 'recordStart').length, 0);
+    eq('15.4 ' + label + ' → 零后端请求', envNo.state.fetchCalls.length, 0);
+  }
+
+  /* 12.5 douyin_note 的 record 三态：未传一律不录音（批量/笔记默认不录音） */
+  const envNote = loadHost({
+    inject: (req) => (req.func && req.func.name === 'douyinInfo'
+      ? { ok: true, source: 'pathname', raw: { aweme_id: ID, desc: '文案', author: { nickname: '作者' }, statistics: {}, images: [], create_time: '', music: { title: '' } }, pageIdentity: { awemeId: ID, source: 'pathname' } }
+      : { ok: false, reason: 'no-play-addr', debug: { status: 200 } }),
+  });
+  const rNote = await runTool(envNote, 'douyin_note', { url: ID, ocr: false });
+  ok('15.5 笔记 auto 失败：不抛错（笔记照常落盘）', rNote.ok === true, rNote.ok ? '' : rNote.msg);
+  eq('15.5 笔记未传 record → 零 recordStart 注入',
+    envNote.state.injectCalls.filter((c) => c.name === 'recordStart').length, 0);
+  const mdNote = (envNote.state.notes[0] && envNote.state.notes[0].text) || '';
+  ok('15.5 笔记写「逐字稿未取到：」+ 失败原因', mdNote.indexOf('逐字稿未取到：') >= 0);
+  /* 12.6 douyin_batch 摘要：成功写来源、0 段写原因（可观测性） */
+  const envB1 = loadHost({
+    fetchImpl: (u) => {
+      if (u.endsWith('/v1/transcribe')) return resp(202, { jobId: 'jb' });
+      return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 2, text: '批量一句' }] });
+    },
+  });
+  const rB1 = await runTool(envB1, 'douyin_batch', { urls: [ID], ocr: false });
+  ok('15.6 批量成功：逐字稿行带播放地址来源', rB1.ok === true && /逐字稿 1 段（dom）/.test(String(rB1.out)),
+    String(rB1.out).split('\n').slice(2, 3).join(''));
+
+  const envB2 = loadHost({
+    inject: (req) => (req.func && req.func.name === 'douyinInfo'
+      ? { ok: true, source: 'pathname', raw: { aweme_id: ID, desc: '文案', author: { nickname: '作者' }, statistics: {}, images: [], create_time: '', music: { title: '' } }, pageIdentity: { awemeId: ID, source: 'pathname' } }
+      : { ok: false, reason: 'no-play-addr', debug: { status: 200 } }),
+    fetchImpl: () => resp(200, {}),
+  });
+  const rB2 = await runTool(envB2, 'douyin_batch', { urls: [ID], ocr: false });
+  ok('15.6 批量 0 段：逐字稿行带未取到原因', rB2.ok === true && /逐字稿 0 段（未取到：没拿到播放地址/.test(String(rB2.out)),
+    String(rB2.out).split('\n').slice(2, 3).join(''));
+  eq('15.6 批量不录音（零 recordStart 注入）',
+    envB2.state.injectCalls.filter((c) => c.name === 'recordStart').length, 0);
 }
 
 console.log('');

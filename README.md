@@ -53,14 +53,16 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | **多标签** | 列 / 切 / 开（可后台）/ 关。操作目标是显式状态，**不跟着浏览器焦点跑** |
 | **跨域 iframe** | 逐帧扫描主 frame 与所有子 frame（含跨域、含嵌套两级以上）；点的时候按 id→frame 路由到元素所在的 frame |
 | **联网** | `web_search` / `read_url` 调 DeepSeek REST 搜索与抓取 |
-| **视频转笔记** | YouTube → Obsidian 学习笔记：**有字幕用字幕**（零成本，行为不变）；无字幕时配了后端走 ASR 逐字稿；可选画面文字 + 截图（最多列 20 张）；frontmatter 带封面 / 频道 id / 章节。字幕与 player 走页面注入（扩展 origin 发 player 请求会被 YouTube 403）；失败可归因（直链常绑 IP），不编造内容。**无字幕音频按固定三层取，逐层降级**：① 直链投递（VISIONOS 客户端签的 `googlevideo` URL → `POST /v1/transcribe`，**秒级**，前提是后端能出网直连 YouTube；有 `yt:noEgressAt` 24h 记忆时自动跳过）→ ② 扩展下载 → `POST /v1/upload`（约 **10–30 秒**；页面内 1MiB 分块优先、失败回落扩展上下文 fetch，候选 itag 逐条切换）→ ③ 实时录音兜底（`tab_record` / 页面内 `captureStream`，**≈ 实时 1×**，10 分钟视频约 10 分钟；只在 ①② 都失败且页面有可播 `<video>` 时启用，笔记会写「本次为录音转写（实时 N 秒）」） |
+| **视频转笔记** | YouTube → Obsidian 学习笔记：**有字幕用字幕**（零成本，行为不变）；无字幕时配了后端走 ASR 逐字稿；可选画面文字 + 截图（最多列 20 张）；frontmatter 带封面 / 频道 id / 章节。字幕与 player 走页面注入（扩展 origin 发 player 请求会被 YouTube 403）；失败可归因（直链常绑 IP），不编造内容。**无字幕音频按固定三层取，逐层降级**：① 直链投递（VISIONOS 客户端签的 `googlevideo` URL → `POST /v1/transcribe`，**秒级**，前提是后端能出网直连 YouTube；有 `yt:noEgressAt` 24h 记忆时自动跳过）→ ② 扩展下载 → `POST /v1/upload`（约 **10–30 秒**；候选 itag **按体积（bitrate）升序**逐条换，单候选先走页面内 1MiB 分块（单块 45s 超时、重试 1 次），页面通道失败回落扩展上下文 `fetch`）→ ③ 实时录音兜底（`tab_record` / 页面内 `captureStream`，**≈ 实时 1×**，10 分钟视频约 10 分钟；只在 ①② 都失败且页面有可播 `<video>` 时启用，笔记会写「本次为录音转写（实时 N 秒）」） |
 | **抖音转笔记** | 单个抖音作品的文案 / 话题 / 数据 / 图文作品图片链接 / 封面 / 公开评论 → Obsidian 风格 `.md`；笔记带 `cover` 与 `image_count`、正文 `## 图片`（`![图片 N](url)` / `![封面](url)` / `（页面未提供图片）`）；**配了后端时默认自动带逐字稿与画面文字**（`transcript` / `ocr` 不传 = auto；没配 token 就不请求并在笔记正文各写一行提醒），要原样素材传 `false`；图片只写 URL、不下载、不做本地 OCR，只接受抖音 CDN 域名、外域丢弃（`embedImages:true` 时才本地转 base64 内嵌，见下）；评论默认 30 条（可到 50）、每条含作者/正文/点赞/时间；只读、一次一个视频、不传 cookie、不批量遍历主页；**身份校验失败会报错，不会交付别的作品**；作者排除站点导航（`/user/self` 的「我的」）、统计来自页面 DOM（限域在作品信息区/动作栏，逐项判定，解析不到写「未取到」而不是 0）、标题为去话题短标题（≤60，完整原文仍在正文；整条文案只有话题时回落原文、可能保留 `#`）、评论只保留正文（嵌套回复标 `isReply`，普通评论的 `@提及` 不当页面前缀删掉） |
 | **抖音收藏夹 / 合集批量** | 收藏夹 / 合集 / 主页作品列表页 → **一个**合集 Markdown（目录 + 未完成小节）；默认不限量（`limit` 0 / 省略 = 不限，上限 500），按作品 id 全局去重（跨收藏夹/跨合集/跨次），串行 + 间隔 ≥1.5s，单条失败不中断，连续 3 条或风控/登录即停；进度与去重索引本地保存、可断点续跑（`reset` 清进度 / `forgetSeen` 清去重索引）；**合集默认不 OCR**（只出清单 + 每条小节），要每条画面文字才传 `ocr:true`（成本 × 条数）；只读、会滚动列表加载更多 |
-| **抖音逐字稿** | `douyin_transcript`：浏览器把播放直链发给你配置的抖音助手后端转写，2s 轮询返回带 `[mm:ss]` 的分段文本（约 30 秒 / 4 分钟视频）；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**（未传：设置里配了 token 就自动带；没配就不请求后端、笔记照常产出并提醒「未配置抖音助手后端」），`false` 强制关、`true` 强制开；后端地址默认 `https://douyin-helper.xiaozhai.dev`，需要先在 ⚙ 填 token，未配置/401/429/5xx/超时/没拿到播放地址/0 段全部中文可归因，失败时文案笔记照常产出 |
+| **抖音逐字稿** | `douyin_transcript`：浏览器把播放直链发给你配置的抖音助手后端转写，2s 轮询返回带 `[mm:ss]` 的分段文本（约 30 秒 / 4 分钟视频）；直链取不到时**自动兜底**：页面内同源调 `/aweme/v1/web/aweme/detail/` 取 `play_addr`（输出标来源 `detail-api`），仍取不到可传 `record:true` **录页面声音 → `/v1/upload`** 转写（**从视频开头录**，实时 ≈ 视频时长，默认关）；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**（未传：设置里配了 token 就自动带；没配就不请求后端、笔记照常产出并提醒「未配置抖音助手后端」），`false` 强制关、`true` 强制开；后端地址默认 `https://douyin-helper.xiaozhai.dev`，需要先在 ⚙ 填 token，未配置/401/429/5xx/超时/没拿到播放地址/0 段全部中文可归因，失败时文案笔记照常产出 |
 | **抖音画面 OCR** | `douyin_ocr`（或 `douyin_note({ocr:true})`）：把播放直链发给同一个后端抽帧识别**画面文字**，返回 `[mm:ss]` 分段 + 关键截图地址（约 4 分钟 40 帧、10–20 秒）；**默认 auto**（配了后端 token 就自动带；没配就不请求、笔记正文写「画面文字：未配置后端，本次未生成」），`ocr:false` 可强制关；截图是后端 `/assets/` 的公开只读地址（只列 URL，不下载、不转存），笔记最多列 20 张；404（未部署）/401/429/5xx/超时全部中文可归因，失败时文案笔记照常产出 |
 | **抖音学习笔记（默认交付）** | 默认就按七段骨架（一句话结论 / 概念卡 / 操作步骤 / 原理与公式 / 易错点 / 自测题 / 时间锚点索引）**重构** → `save_note({filename, content})` 落盘：`douyin_note({ comments: 30 })`（逐字稿/OCR auto）取原料后重构；只有用户说「原样 / 不要重构 / 只要素材」才直接交付原始 md。skill 明写两条禁令：不贴逐字稿原文、不编造视频没讲的步骤。图片可选 base64 内嵌（`douyin_note({embedImages:true})`，离线可看，4MB 上限） |
 | **B 站转笔记** | 单个 B 站视频作品 → Obsidian 风格 `.md`（frontmatter + 简介 / 数据 / 评论 + 可选 `## 逐字稿` / `## 画面文字` / `## 截图`）；**没有字幕接口（需 wbi 签名），统一走后端 ASR**：浏览器把播放直链 + `Referer` 发给同一个后端，约 30 秒 / 4 分钟视频；`transcript` / `ocr` 默认 auto（配了 token 才请求，没配就零外发 + 正文提醒）；文件名 `<标题> - <bvid>.md`，多 P 单页用 `?p=`（标题带 part），整条批量见 `bili_batch`；只读、一次一个作品；**身份不符（页面 BV ≠ 请求 BV）不落盘、不交付**；番剧 / 课程不支持 |
-| **笔记库** | 保存的笔记（视频/抖音/通用/合集）自动入库到本机 IndexedDB；顶栏 📚 可搜索（标题/作者/标签/链接）、预览、复制、重新下载、删除索引；单条正文上限 5 MB，超限只存元信息 |
+| **笔记库** | 保存的笔记（视频/抖音/通用/合集）自动入库到本机 IndexedDB；顶栏 📚 可搜索（标题/作者/标签/链接）、预览、复制、重新下载、删除索引；单条正文上限 5 MB，超限只存元信息。**删除只删索引**，下载目录里的文件仍在，需要手动删除 |
+| **命令面板（`/` 与 `@`）** | 输入框打 `/` 唤起内置命令与已启用的 Skill；打 `@` 引用笔记库里的笔记（按标题/作者/标签/链接过滤，插入「引用笔记 <id>（<标题>）：」）；键盘可上下翻选，Esc 关闭 |
+| **不拿外部内容冒充** | 逐字稿与画面文字**都**取不到（失败或未配置都算）时只交付素材笔记，首行固定 `⚠️ 视频内文字未取到`；**不得**用描述外链 / 搜索结果 / 公开报道 / 评论区替代；用户明确要求时才单列 `## 外部资料（非视频内容）` 并逐条标来源 |
 | **长对话** | 超预算自动把老轮次压成工作记录，会话不会撑爆 |
 | **会话** | 历史对话可搜索（标题+正文）、导出 Markdown、双击改名；底部常驻累计 token（填了单价才估算费用） |
 | **消息级操作** | 每条消息可复制；用户消息可「编辑重发」（先确认）；出错时提示条上带「重试」 |
@@ -107,6 +109,12 @@ sidepanel.html / .css / .js   侧栏 UI + agent 运行时（会话、流式、�
 ├─ lib/video.js               YouTube 字幕解析 / 语言选择 / 笔记组装（纯函数，可单测）
 ├─ lib/douyin.js              抖音作品/评论：链接识别 / 宽容归一 / 笔记组装（纯函数，可单测）
 ├─ lib/bilibili.js            B 站单作品：链接/BV / 归一 / 身份 / 播放源白名单 / 笔记（纯函数，可单测）
+├─ lib/errors.js              失败语义统一：6 类 kind（config/site/network/permission/content/unknown）+ 中文下一步
+│                             —— README「排障」表与它同源，`dev/test-errors.mjs` 锁着两边一致
+├─ lib/debug-log.js           本机调试日志：脱敏 / 环形缓冲（内存 1000 · 持久化 300）/ 时间线 / Markdown 导出
+├─ lib/recorder.js            标签页录音协议：mime / 时长夹取 / 停止与错误码（纯函数；实测入口在 `lib/page-fns.js`）
+├─ lib/notes.js               笔记库纯函数：元信息归一 / 搜索 / 排序 / id 清洗
+├─ lib/notes-store.js         笔记库存储层：IndexedDB `dsh-notes` / `notes`（put/get/list/remove/clear）
 ├─ lib/cdp.js                 DevTools 协议桥（chrome.debugger）：网络响应体 / 控制台 / 截图 / 性能（命令白名单 + 空闲自动释放）
 ├─ lib/agent.js               与宿主无关的 tool-use 循环（最多 12 步）
 ├─ lib/deepseek.js            DeepSeek 客户端 + 流式解析 + REST 搜索/抓取
@@ -114,8 +122,9 @@ sidepanel.html / .css / .js   侧栏 UI + agent 运行时（会话、流式、�
 ├─ lib/skills.js              Skill 解析 / 合并 / 索引
 ├─ lib/session-tools.js       会话导出 / 搜索 / 用量统计（纯函数，可单测）
 ├─ lib/markdown.js            安全 Markdown（先转义再解析）
-└─ lib/page-fns.js            注入页面执行的内联函数（必须完全自包含）
+└─ lib/page-fns.js            注入页面执行的内联函数（必须完全自包含；含页面内分块取流与 captureStream 录音）
 background.js                 只负责「点图标开侧栏」
+offscreen.html / offscreen.js 旧 tabCapture 录音路径的 offscreen 文档（保留、当前不创建，见「扩展权限」）
 skills/                       内置 Skill 示例
 dev/                          构建、测试、探测、fixture 页面
 docs/                         开发环境说明、交接文档
@@ -265,20 +274,22 @@ node dev/test-sessions.mjs   # 会话导出 / 搜索 / 用量与费用估算（3
 node dev/test-agent.mjs      # agent 循环：工具配对、审批、异常、步数上限（51 项）
 node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区（162 项）
 node dev/test-commands.mjs   # 侧栏 / 与 @ 命令面板：前缀识别 / 过滤 / 插入文案 / 键盘互斥 / 防漂移（62 项）
-node dev/test-video.mjs      # YouTube：URL 识别 / XML 解析 / 语言选择 / 媒体挑选与白名单 / ASR·OCR 三态与错误文案 / 章节·封面 / 笔记组装 / 页面注入 / 播放列表与 youtube_collection（708 项）
-node dev/test-youtube-media.mjs # YouTube 页面取流：直链候选与续传 / Range 与放行窗口 / 403 换候选用例 / 上传兜底形状（58 项）
+node dev/test-video.mjs      # YouTube：URL 识别 / XML 解析 / 语言选择 / 媒体挑选与白名单 / ASR·OCR 三态与错误文案 / 章节·封面 / 笔记组装 / 页面注入 / 播放列表与 youtube_collection（797 项）
+node dev/test-youtube-media.mjs # YouTube 页面取流：直链候选与续传 / Range 与放行窗口 / 403 换候选用例 / 上传兜底形状（104 项）
 node dev/test-douyin.mjs     # 抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段（含清洗）/ 统计「未取到」/ 文案清洗 / 页面话题承接 / 计数解析·短标题 / 逐字稿三态纯函数 / 图片内嵌（MIME·base64·data URI·渲染矩阵）（341 项）
 node dev/test-douyin-page.mjs # 抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 可见 DOM 富提取 / 作者排除 self / 统计 DOM 解析 / 封面白名单（含 og:image）/ 回复 isReply / 评论默认 30（151 项）
 node dev/test-douyin-collection.mjs # 抖音收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成（242 项）
-node dev/test-douyin-transcript.mjs # 抖音逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与体积 / 图片内嵌与 4MB 预算（219 项）
+node dev/test-douyin-transcript.mjs # 抖音逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与体积 / 图片内嵌与 4MB 预算（265 项）
 node dev/test-douyin-ocr.mjs # 抖音画面 OCR：工具与 schema 契约 / 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done（段+截图绝对地址）/ 固定 180s 超时 / 截图路径白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / 合集 schema 默认关 / token 合规（176 项）
 node dev/test-notes.mjs      # 笔记库：纯函数 / 存储层（内存适配器）/ 宿主自动入库 / note_list·note_get·note_delete（91 项）
-node dev/test-bilibili.mjs   # B 站：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级（含 backup 候选）/ 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / 合集纯函数与宿主集成 / 三新工具（逐字稿·画面文字·多P批量）与多 P 纯函数 / skill 与文档（545 项）
+node dev/test-bilibili.mjs   # B 站：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级（含 backup 候选）/ 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / 合集纯函数与宿主集成 / 三新工具（逐字稿·画面文字·多P批量）与多 P 纯函数 / skill 与文档（547 项）
 node dev/test-recorder.mjs   # 标签页录音：消息协议 / MediaRecorder 分片 / 停止与错误码 / 宿主接线 / 页面内 captureStream 路径（148 项）
 node dev/test-debug-log.mjs  # 本机调试日志：脱敏（token/authorization/cookie/query）/ 环形缓冲 / debug_* 工具与导出（49 项）
-node dev/test-errors.mjs     # 失败语义统一：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / self_diag·debug_export 计数接线（154 项）
+node dev/test-errors.mjs     # 失败语义统一：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / self_diag·debug_export 计数接线（162 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 ```
+
+> **多工作流并发**：工作区可能同时存在其它工作流的未提交改动（例如 `lib/cdp.js`、`pageRequest`、`devtools_*`）。提交时**禁止 `git add -A`**，只显式 `git add` 本次文件，并用 `git status --short` 复核暂存区。
 
 页面侧回归页：`http://127.0.0.1:8099/dev/fixtures/dom-test.html`（57 项断言）—— open shadow root、同源 iframe、id 跨快照稳定性、双击/拖拽/手势/键盘/选区的事件序列、"序列化执行"（用 `new Function` 只保留函数源码，模拟注入到隔离世界）。
 
@@ -323,7 +334,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**3115 项单测**全通过（18 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact）
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**3426 项单测**全通过（18 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact）
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**
@@ -344,10 +355,16 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - [ ] **B 站字幕接口** —— `player/v2` 要 wbi 签名，本版统一走后端 ASR（不是「视频没字幕」）
 - [ ] **B 站番剧 / 课程** —— `/bangumi/play/`、`/cheese/`、`/read/` 不支持，只处理 `/video/BV…`
 - [ ] **B 站分 P** —— 单页工具（`bili_info` / `bili_note`）仍只处理 URL 指定的那一 P；要整条批量用 `bili_batch`（`pStart`/`pEnd`，默认上限 500 页、串行间隔 ≥1500ms、按 `BV+cid` 去重，失败进「未完成」可续跑）
+- [ ] **YouTube 画面 OCR 依赖后端直链** —— `ocr` 仍把 `googlevideo` 直链交给 `/v1/ocr`；mf01 到 `googlevideo.com` 不通时通常拿不到画面文字（属预期失败，不重试、不消耗上传配额）
+- [ ] **ASR 有同音错** —— 后端语音转写存在同音字/专有名词误识别；学习笔记按上下文校正措辞，不能把逐字稿当逐字原文引用
+- [ ] **OCR 只认烧录文字** —— 只识别画面中烧录的字幕/贴纸/PPT 文字；模型口播、浏览器渲染 UI、动态图表里的文字不在范围内
+- [ ] **整页批量不支持** —— UP 主空间整页、YouTube 频道整页都不支持；只处理单个作品、合集 / 系列、播放列表
 - [ ] **Skill 无签名** —— 从 URL 导入时无法验证来源，请先看清内容
 - [ ] **YouTube 字幕正文 / 本机出口被判 bot**（2026-12-12 实测，本机环境）—— `timedtext` 一律 `200` + 空 body、直链仅放行开头约 1.2 MiB ⇒ 无字幕视频拿不到音频；扩展已改为**如实降级**（笔记照常产出、只标原因），不重试、不消耗上传配额
 - [ ] **YouTube 上一条的规避** —— 换出口 IP / 给后端配置可出网代理；扩展侧不做 PO token
-- [ ] **抖音 SSR 已无 `play_addr`**（2026-12-12 实测）—— 详情改由客户端拉取，`PAGE.douyinPlayAddr` 可能取不到播放直链；此时逐字稿 / 画面 OCR 报「没拿到播放地址」（文案笔记照常产出），可改用 `tab_record` 录页面声音兜底
+- [ ] **抖音 SSR 已无 `play_addr`**（2026-12-12 实测）—— 详情改由客户端拉取，`PAGE.douyinPlayAddr` 取不到播放直链（`<video>.currentSrc` 是 MSE 的 `blob:`）。
+  已加两条出口：① **页面内同源调 `/aweme/v1/web/aweme/detail/`** 取 `aweme_detail.video.play_addr`（`PAGE.douyinDetailPlayAddr`，自动兜底一次）；② `douyin_transcript({ record:true })` **录页面声音 → `/v1/upload` 上传 → 同一条转写轮询**（**从视频开头录**，实时 ≈ 视频时长）。
+  验证状态：兜底链路已有单测（`dev/test-douyin-transcript.mjs` 组 `[12]`），**真机站点效果 `[未验证]`**（本次改动环境无可用的抖音登录态标签页）
 - [ ] **录音兜底是实时成本**（2026-12-12 实测）—— 10 分钟视频 ≈ 10 分钟录音，且要求页面正在播放（`<video>` 有音轨）；`tab_record` 单次上限 900 秒、`rate` 最高 2，只适合补单条，不适合批量
 - [ ] **`tabCapture` 在当前入口形态下拿不到授权**（2026-12-12 实测）—— `setPanelBehavior({openPanelOnActionClick:true})` 下点图标只切侧栏，Chrome 跳过 tab 级授权，`getMediaStreamId` 必报 `Extension has not been invoked for the current page`；已改用页面内 `<video>.captureStream()`（无需授权），旧 `tabCapture` + `offscreen` 实现保留但不调用
 
@@ -370,10 +387,12 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 **任何工具失败现在都是同一个结构**：一句话原因 + 类型 + 可执行的下一步。模型和用户看后两行就能决策，不用读源码猜。
 
+真实输出（`douyin_info` 未登录时，前两行是工具原有文案、后两行是统一追加的）：
+
 ```
-<原错误文案>
+需要登录：这个抖音页面要求登录后才能看到作品数据。请先在这个浏览器里登录抖音，再把链接发我。
 类型：site
-下一步：换网络出口或登录该站点后重试
+下一步：登录该站点后重试
 ```
 
 `debug_log` 的 error 条目带 `[类型]`，`self_diag` / `debug_export` 末尾会按类型计数（`config 1 · site 3 · network 0 …`）。
@@ -387,6 +406,32 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 | `permission` 权限 | 未授予权限 / 需要用户手势 / 内置页不可访问 / DevTools 占用 | 关闭该标签页的 DevTools 后重试 |
 | `content` 内容 | 内容真的有但取不到 / 解析失败 / 0 段 / 空响应 / 格式不认识 | 确认该媒体确有字幕/语音后重试 |
 | `unknown` 其它 | 不匹配以上任何一类 | 跑 self_diag 并把输出贴回来 |
+
+### 后端运维（配额 / 429 / 改 `.env`）
+
+> 插件只做客户端；下面这些是 `douyin-helper` 后端（mf01）侧的口径，排障时先分清「是配额还是网络」。
+
+- **两个每小时配额**（滑动窗口、按 token 分桶、互不相吃）：转写 **60/h**（`/v1/transcribe` 与 `/v1/upload` **共用同一个桶**，上传也算一次转写）、画面 OCR **60/h**（独立 `ocr_quota`）。另有每 token **每分钟 60 次**的粗限流（`rate_limited`，`Retry-After: 60`）与队列深度上限（`queue_full`）。
+  键名 `DOUYIN_HELPER_TRANSCRIBE_PER_HOUR` / `DOUYIN_HELPER_OCR_PER_HOUR`（代码缺省 5/h，生产 `.env` 设为 60）；客户端看到的提示不写死数字，改配置不用改扩展。
+- **`429` 有两种来源，看响应体就能分**：
+  - **nginx**（上传洪泛，`limit_req`）→ **HTML 错误页**（`<html>…429 Too Many Requests…`），不是 JSON；
+  - **应用**（FastAPI）→ **JSON** `{"detail":"transcribe_quota"}` / `{"detail":"ocr_quota"}` / `{"detail":"rate_limited"}` / `{"detail":"queue_full"}`。
+    插件对前者只会报「网络/超时类」文案，对后者能说清「配额满了」——贴日志时请连响应体一起贴。
+- **改 `.env` 必须 `docker compose up -d`**：`docker restart` **不会**重读 `env_file`（compose 只在**创建容器**时注入环境变量），改完跑 restart 的现象是「配置没生效」。
+- **改前备份 + 回滚**（都是幂等的，先备份再动）：
+
+  ```bash
+  cd ~/douyin-helper
+  cp .env .env.bak.$(date +%F-%H%M)     # 改前备份
+  $EDITOR .env                          # 只改需要的键（token 键名 DOUYIN_HELPER_TOKEN）
+  docker compose up -d                  # 不是 restart
+  BASE=https://douyin-helper.xiaozhai.dev
+  curl -fsS "$BASE/healthz"             # 期望 200
+  # 回滚：恢复备份后同样用 up -d（不要 restart）
+  cp .env.bak.<时间戳> .env && docker compose up -d
+  ```
+
+  镜像级回滚见后端仓 `RUNBOOK.md` §8/§24（回滚锚点 tag 在 build 之前打）。
 
 ## 隐私与密钥
 
@@ -405,13 +450,14 @@ taskkill /PID <pid> /T /F                      # 用完关掉
   **删除只删索引** —— 下载目录里的 `.md` 文件不受影响，需要**手动删除**；
   **清空浏览器站点数据会丢索引**（文件还在下载目录，但笔记库查不到）。
 - **抖音逐字稿 token** 只存本机 `chrome.storage.local.settings.douyinToken`，只发往你在设置里填的后端（`authorization: Bearer`，不带 cookie）；
-  服务端那一份 token 在 mf01 服务器 `~/douyin-helper/.env`（客户端永不读取）。要停用在设置里勾「清除已保存的 token」再保存即可。
+  服务端那一份 token 在 mf01 服务器 `~/douyin-helper/.env` 的 `DOUYIN_HELPER_TOKEN`（客户端永不读取；**文档只写键名，不写 token 值**）。要停用在设置里勾「清除已保存的 token」再保存即可。
 - **抖音助手后端**：默认地址 `https://douyin-helper.xiaozhai.dev`（只允许 https，本机联调可用 `http://127.0.0.1` / `http://localhost`）。
   设置项：UI「抖音助手后端地址」/「抖音助手 token（逐字稿用）」，键名 `douyinBackend` / `douyinToken`。
   **默认行为 auto**：未传 `transcript` 时——配了 token 就自动转写并把 `## 逐字稿` 写进笔记；没配就不发任何请求、笔记照常产出并写一行「逐字稿：未配置抖音助手后端（设置里填地址与 token 后可自动生成）」。
   成本约 30 秒 / 4 分钟视频（`maxWaitSec` 默认 180，夹 30–600，只有一次 POST）。
   失败语义：401（token 不对）/ 429（限流）/ 5xx（后端出错）/ 超时 / 没拿到播放地址 / 后端返回 0 段，各自中文可归因，
   **文案笔记照常产出**，`## 逐字稿` 里写「逐字稿未取到：<原因>」；转写只发送播放直链与 `lang:"zh"`，结果只写本机 `.md`。
+  「没拿到播放地址」的两条出口：① 页面内同源调 `/aweme/v1/web/aweme/detail/`（自动，一次）；② `douyin_transcript({ record:true })` 录页面声音走 `/v1/upload`（显式、**从视频开头录**、实时 ≈ 视频时长；笔记/批量不录音）。
 - **调试日志只存本机**：`lib/debug-log.js` 的日志只在本机内存（最近 1000 条）与 `chrome.storage.local.dshDebugLog`（最近 300 条 / ≤200KB），
   写盘前已脱敏（token / authorization / cookie / `?sig=` / `&sign=` 一律 `***`，URL 只留 origin + pathname），不上传；
   随时可用 `debug_clear` 一次清除（内存与持久化一起清）。

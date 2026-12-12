@@ -645,7 +645,7 @@ console.log('\n[15] PAGE.youtubeMedia：请求形状 / 身份自证 / 错误映�
   });
 
   ok('PAGE 导出 youtubeMedia', typeof PAGE.youtubeMedia === 'function');
-  ok('PAGE 键数 32（+2 页面取数 pageRequest / pageProbe，+2 通用交互 waitForPage / domSnapshot，+1 页面取流 fetchMediaChunk，+3 页面内录音 recordStart / recordPoll / recordStop，+3 旧 tabCapture 辅助 recordProbe / recordPrep / recordRestore）', Object.keys(PAGE).length === 32, String(Object.keys(PAGE).length));
+  ok('PAGE 键数 33（+2 页面取数 pageRequest / pageProbe，+2 通用交互 waitForPage / domSnapshot，+1 页面取流 fetchMediaChunk，+3 页面内录音 recordStart / recordPoll / recordStop，+3 旧 tabCapture 辅助 recordProbe / recordPrep / recordRestore，+1 抖音详情接口取址 douyinDetailPlayAddr）', Object.keys(PAGE).length === 33, String(Object.keys(PAGE).length));
 
   // 正常 + 身份自证（响应 id 与入参不同）
   {
