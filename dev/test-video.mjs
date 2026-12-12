@@ -234,7 +234,14 @@ console.log('\n[8] PAGE.youtubePlayer：请求形状与错误映射（假 fetch�
     ok('&fmt=srv3 被去掉', !r.tracks[0].baseUrl.includes('fmt=srv3'));
     eq('请求 URL 带 key', f.calls[0].url, 'https://www.youtube.com/youtubei/v1/player?key=KEY-1');
     eq('请求方法 POST', f.calls[0].init.method, 'POST');
-    eq('请求体用 ANDROID 客户端', JSON.parse(f.calls[0].init.body).context.client.clientName, 'ANDROID');
+    eq('请求体用矩阵第一个客户端（visionos / VISIONOS 1.02）',
+      JSON.parse(f.calls[0].init.body).context.client.clientName, 'VISIONOS');
+    eq('矩阵第一个客户端的字段照抄 yt-dlp 源码（_base.py:313-329）',
+      JSON.parse(f.calls[0].init.body).context.client,
+      { clientName: 'VISIONOS', clientVersion: '1.02', deviceMake: 'Apple', deviceModel: 'RealityDevice17,1', osName: 'visionOS', osVersion: '26.5.23O471', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15' });
+    eq('客户端不带 thirdParty（embedded 客户端才需要）',
+      JSON.parse(f.calls[0].init.body).context.thirdParty, undefined);
+    eq('结果归因到具体客户端', r.client, 'VISIONOS');
     eq('请求体带 videoId', JSON.parse(f.calls[0].init.body).videoId, ID);
     ok('请求不带 cookie', f.calls[0].init.credentials === 'omit');
     eq('没有 audioTracks 时默认轨下标为 null', r.defaultCaptionTrackIndex, null);
@@ -741,7 +748,7 @@ console.log('\n[15] PAGE.youtubeMedia：请求形状 / 身份自证 / 错误映�
     };
     const r = await PAGE.youtubeMedia(ID, 'ANDROID', '20.10.38');
     delete pageSandbox.window;
-    eq('页面全无 url → 回退 innertube', r.source, 'innertube');
+    eq('页面全无 url → 回退 innertube', r.source, 'innertube:ANDROID');
     eq('页面全无 url → 用 innertube 的 formats', r.formats.map((x) => x.itag), [140, 18]);
     eq('页面全无 url → innertube 请求 1 次', f.calls.length, 1);
     eq('页面全无 url → 身份仍可自证', V.identityOk(r.videoId, ID), true);
@@ -761,7 +768,8 @@ console.log('\n[15] PAGE.youtubeMedia：请求形状 / 身份自证 / 错误映�
     };
     const r = await PAGE.youtubeMedia(ID);
     delete pageSandbox.window;
-    eq('媒体身份不一致 → 回退 innertube', r.source, 'innertube');
+    eq('媒体身份不一致 → 回退 innertube（矩阵第一个客户端）', r.source, 'innertube:VISIONOS');
+    eq('回退结果带客户端归因', r.client, 'VISIONOS');
     eq('回退用 innertube 的 formats', r.formats.map((x) => x.itag), [140, 18]);
     eq('回退发了 1 次 innertube', f.calls.length, 1);
   }
@@ -1654,9 +1662,13 @@ function ytVideoHost(cfg = {}) {
         if (name === 'fetchMediaChunk') {
           // 页面内分块取流：默认桩成「页面不可用」（→ 回落扩展上下文，既有用例行为不变）；
           // 需要验页面路径的用例传 cfg.pageChunk(args, idx) → { status, contentType, contentRange, bytes, base64 } | { __err }
+          // 返回字符串 'hang' = 页面 fetch **永不返回**（真机形状：「第 11 块 >90s 不返回」），
+          // 用来验「单块 45s 墙钟超时 → 同 offset 重试 1 次」。
           if (typeof cfg.pageChunk !== 'function') return [{ result: { __err: 'unstubbed' } }];
           const idx = state.inject.filter((x) => x.name === 'fetchMediaChunk').length - 1;
-          return [{ result: cfg.pageChunk(req.args || [], idx) }];
+          const v = cfg.pageChunk(req.args || [], idx);
+          if (v === 'hang') return new Promise(() => {});
+          return [{ result: v }];
         }
         if (name === 'youtubePlaylistIds') {
           return [{ result: {
@@ -1748,8 +1760,18 @@ function ytVideoHost(cfg = {}) {
   });
   let vnow = 1700000000000;
   const FakeDate = class extends Date { static now() { return vnow; } };
+  /* 虚拟时钟控制：页面/上传这类「不发 sleep 的等待」由用例自己推进（state.advance），
+     轮询间隔仍由注入的 sleep 推进；state.now() 供 fetchImpl 判断「转写是否到点」。 */
+  state.advance = (ms) => { vnow += Number(ms) || 0; };
+  state.now = () => vnow;
+  /* 页面分块墙钟是 45s：单测不能真等 45s×N，所以 cfg.fastChunkTimeout=true 时**只**把 45000 压到 5ms
+   * （其它预算 20s/60s/120s 一字不动，避免把 JSON/上传路径的超时语义一起改掉）。
+   */
+  const timerOf = cfg.fastChunkTimeout
+    ? (fn, ms, ...rest) => setTimeout(fn, ms === 45000 ? 5 : ms, ...rest)
+    : setTimeout;
   const s = {
-    console, URL, setTimeout, clearTimeout, AbortController, Date: FakeDate,
+    console, URL, setTimeout: timerOf, clearTimeout, AbortController, Date: FakeDate,
     chrome: chromeStub, FormData, Blob, File, Uint8Array, atob, btoa,
     DEBUGLOG: { log: (e) => state.dbg.push(e), list: () => [], timeline: () => [], stats: () => ({ mem: 0, persisted: 0, oldest: null, newest: null, dropped: 0 }), clear: () => {} },
     fetch: async (u, i) => {
@@ -1834,6 +1856,11 @@ console.log('\n[24] 纯函数：上传兜底判定 / Range / Content-Range / 上
     ok('media-network: 含「下载音频失败」且不提后端', n.indexOf('下载音频失败') === 0 && n.indexOf('后端') < 0, n);
     ok('上传仍走原文案（403 → upload-failed）',
       V.mapUploadError(403, '').indexOf('后端拒绝了这次上传') >= 0, V.mapUploadError(403, ''));
+    // 矩阵全客户端 LOGIN_REQUIRED 时不能落到 no-audio（那是「视频没有音轨」的结论，会把人带偏）
+    const login = V.errorText('media-login');
+    ok('media-login: 指向「需要登录/人机验证」', login.indexOf('需要登录') >= 0 && login.indexOf('人机验证') >= 0, login);
+    ok('media-login: 明说换播放器客户端也没用', login.indexOf('换播放器客户端也没用') >= 0, login);
+    ok('media-login: 与 no-audio 文案不同（不冒充「没有音轨」）', login !== V.errorText('no-audio') && login.indexOf('没有可转写的音频流') < 0, login);
   }
 }
 
@@ -2403,34 +2430,7 @@ console.log('\n[31] 页面内分块取流（1MiB/块）：页面优先 / 回落 
     eq('超 60MiB → 只取了 1 块', pageInjects(env).length, 1);
   }
 
-  // ⑤ 单块 403 → 换新直链、同一 offset 再试一次；成功则继续（不报错）
-  {
-    let mediaCall = 0;
-    const env = ytVideoHost({
-      media: () => {
-        mediaCall++;
-        return {
-          ok: true, videoId: ID, source: 'innertube', expiresInSeconds: '3600',
-          formats: [{ itag: 140, mimeType: 'audio/mp4', url: 'https://rr1---sn-x.googlevideo.com/videoplayback?n=' + mediaCall, bitrate: 128000 }],
-        };
-      },
-      pageChunk: (args, i) => {
-        if (i === 0) return { status: 403, contentType: 'text/plain', contentRange: '', bytes: 0, base64: '' };
-        if (i === 1) return chunkRes(MiB);
-        return chunkRes(300);
-      },
-    });
-    await env.tool('video_transcript').run({ url: ID }, {});
-    const pj = pageInjects(env);
-    eq('单块失败 → 同一 offset 重试（3 次注入）', pj.length, 3);
-    eq('重试仍是同一个 offset（0）', pj[1].args[1], 0);
-    ok('重试用的是重新取到的新直链', String(pj[1].args[0]) !== String(pj[0].args[0]) || mediaCall >= 2,
-      String(pj[0].args[0]).slice(-3) + ' → ' + String(pj[1].args[0]).slice(-3) + ' mediaCall=' + mediaCall);
-    ok('重试成功 → 全程零扩展 fetch', googlevideoFetches(env).length === 0, String(googlevideoFetches(env).length));
-    eq('重试成功 → 上传 1 次', env.calls('/v1/upload').length, 1);
-  }
-
-  // ⑥ 单块连续两次 403 → 如实 media-http（带来源），不换口成「后端拒绝上传」，零上传
+  // ⑤ 页面首块 403 → 同一条候选**回落扩展上下文**成功（不再就地 recapture 换新直链）
   {
     let mediaCall = 0;
     const env = ytVideoHost({
@@ -2443,14 +2443,42 @@ console.log('\n[31] 页面内分块取流（1MiB/块）：页面优先 / 回落 
       },
       pageChunk: () => ({ status: 403, contentType: 'text/plain', contentRange: '', bytes: 0, base64: '' }),
     });
+    await env.tool('video_transcript').run({ url: ID }, {});
+    const pj = pageInjects(env);
+    eq('页面 403 → 页面路径只探 1 次（不就地重试）', pj.length, 1);
+    eq('页面 403 → 回落扩展上下文 1 次', googlevideoFetches(env).length, 1);
+    ok('回落请求带 Range + credentials:omit',
+      !!googlevideoFetches(env)[0].i.credentials
+      && /^bytes=0-\d+$/.test(String((googlevideoFetches(env)[0].i.headers || {}).Range || '')),
+      JSON.stringify(googlevideoFetches(env)[0] && googlevideoFetches(env)[0].i && googlevideoFetches(env)[0].i.headers));
+    eq('回落成功 → 不 recapture（media 只取过 1 次）', mediaCall, 1);
+    eq('回落成功 → 上传 1 次', env.calls('/v1/upload').length, 1);
+  }
+
+  // ⑥ 页面与扩展两路都 403 → 如实 media-http（带来源），不换口成「后端拒绝上传」，零上传
+  {
+    let mediaCall = 0;
+    const env = ytVideoHost({
+      media: () => {
+        mediaCall++;
+        return {
+          ok: true, videoId: ID, source: 'innertube', expiresInSeconds: '3600',
+          formats: [{ itag: 140, mimeType: 'audio/mp4', url: 'https://rr1---sn-x.googlevideo.com/videoplayback?n=' + mediaCall, bitrate: 128000 }],
+        };
+      },
+      pageChunk: () => ({ status: 403, contentType: 'text/plain', contentRange: '', bytes: 0, base64: '' }),
+      mediaFetch: () => vJson(403, {}),
+    });
     await env.tool('video_note').run({ url: ID }, {});
     const md = env.state.saved[0].md;
-    ok('连续 403 → 文案含「下载音频失败（HTTP 403，来自页面取流）」',
-      md.indexOf('下载音频失败（HTTP 403，来自页面取流）') >= 0, (md.match(/下载音频失败[^\n]*/) || [''])[0].slice(0, 120));
-    ok('连续 403 → 不出现「后端拒绝了这次上传」', md.indexOf('后端拒绝了这次上传') < 0);
-    eq('连续 403 → 零上传', env.calls('/v1/upload').length, 0);
-    eq('连续 403 → 只重试一次（每块 2 次注入）', pageInjects(env).length, 2);
-    eq('连续 403 → 零扩展 fetch（页面路径已明确失败，不再改用扩展取流）', googlevideoFetches(env).length, 0);
+    ok('两路 403 → 文案含「下载音频失败（HTTP 403，来自扩展取流）」',
+      md.indexOf('下载音频失败（HTTP 403，来自扩展取流）') >= 0, (md.match(/下载音频失败[^\n]*/) || [''])[0].slice(0, 120));
+    ok('两路 403 → 不出现「后端拒绝了这次上传」', md.indexOf('后端拒绝了这次上传') < 0);
+    eq('两路 403 → 零上传', env.calls('/v1/upload').length, 0);
+    eq('两路 403 → 页面各探 1 次（原候选 + recapture 各 1 条）', pageInjects(env).length, 2);
+    eq('两路 403 → 扩展也各试 1 次（同一候选最多 2 次取流尝试）', googlevideoFetches(env).length, 2);
+    ok('两路 403 → 文案如实写「已尝试 1 条候选直链」',
+      md.indexOf('已尝试 1 条候选直链') >= 0, (md.match(/已尝试[^\n]*/) || [''])[0].slice(0, 40));
   }
 
   // ⑦ 页面是本工具临时开的（captureYouTube 会关掉）→ cap.tabId=0 → 完全不尝试页面取流
@@ -2509,7 +2537,7 @@ console.log('\n[32] 多候选直链：顺序 / 换候选续传 / 全拒 0 上传
     eq('导出常量 AUDIO_CANDIDATE_MAX = 5', V.AUDIO_CANDIDATE_MAX, 5);
   }
 
-  // ② 候选 1 首块 403 → 换候选 2，首块 206 后续传成功（不重试候选 1）
+  // ② 候选 1（139 最小）首块 403 → 换候选 2（140），首块 206 后续传成功（不重试候选 1）
   {
     const env = ytVideoHost({
       media: () => ({
@@ -2521,20 +2549,21 @@ console.log('\n[32] 多候选直链：顺序 / 换候选续传 / 全拒 0 上传
       }),
       pageChunk: (args, i) => {
         const u = String(args[0]);
-        if (u === A(140)) return denied();
+        if (u === A(139)) return denied(); // 上传候选按码率升序：139 先试
         return i === 1 ? chunkOf(MiB, 1) : chunkOf(300, 2);
       },
+      mediaFetch: () => vJson(403, {}),
     });
     const out = await env.tool('video_transcript').run({ url: ID }, {});
-    eq('候选 1（140）只探测 1 次（403 后不再重试）', hitsOf(env, A(140)), 1);
-    eq('候选 2（139）首块 206 后继续续传（探测 + 1 块 = 2 次）', hitsOf(env, A(139)), 2);
+    eq('候选 1（139）只探测 1 次（403 后不再重试）', hitsOf(env, A(139)), 1);
+    eq('候选 2（140）首块 206 后继续续传（探测 + 1 块 = 2 次）', hitsOf(env, A(140)), 2);
     eq('换候选成功 → 上传 1 次', env.calls('/v1/upload').length, 1);
     eq('上传字节 = MiB + 300（两块都来自候选 2）', env.calls('/v1/upload')[0].i.body.get('file').size, MiB + 300);
     ok('换候选成功 → 逐字稿正常返回', /逐字稿：共 2 段/.test(out), out.split('\n').slice(0, 2).join(' | '));
-    eq('换候选成功 → 零扩展 fetch', env.calls('googlevideo.com').length, 0);
+    eq('换候选成功 → 候选 1 已回落扩展 1 次（也失败才换候选）', env.calls('googlevideo.com').length, 1);
   }
 
-  // ②b 候选 1 首块 206、续传中段 403（越过 ~1.2 MiB 放行窗口）→ 换候选 2 成功
+  // ②b 候选 1（139）首块 206、续传中段 403（越过 ~1.2 MiB 放行窗口）→ 换候选 2 成功
   {
     const env = ytVideoHost({
       media: () => ({
@@ -2546,19 +2575,21 @@ console.log('\n[32] 多候选直链：顺序 / 换候选续传 / 全拒 0 上传
       }),
       pageChunk: (args, i) => {
         const u = String(args[0]);
-        if (u === A(140)) return i === 0 ? chunkOf(MiB, 0) : denied(); // 首块 206 → 第二块 403
+        if (u === A(139)) return i === 0 ? chunkOf(MiB, 0) : denied(); // 首块 206 → 第二块 403
         return i === 2 ? chunkOf(MiB, 1) : chunkOf(400, 2);
       },
+      mediaFetch: () => vJson(403, {}),
     });
     const out = await env.tool('video_transcript').run({ url: ID }, {});
-    eq('中段 403 → 候选 1 共 2 次请求后放弃', hitsOf(env, A(140)), 2);
-    eq('中段 403 → 换到候选 2 续传（探测 + 1 块）', hitsOf(env, A(139)), 2);
+    eq('中段 403 → 候选 1 共 2 次请求后放弃', hitsOf(env, A(139)), 2);
+    eq('中段 403 → 换到候选 2 续传（探测 + 1 块）', hitsOf(env, A(140)), 2);
     eq('中段 403 → 换候选后上传 1 次', env.calls('/v1/upload').length, 1);
     eq('中段 403 → 上传字节来自候选 2', env.calls('/v1/upload')[0].i.body.get('file').size, MiB + 400);
     ok('中段 403 → 逐字稿正常返回', /逐字稿：共 2 段/.test(out), out.split('\n').slice(0, 2).join(' | '));
+    eq('中段 403 → 候选 1 回落扩展 1 次（也失败）', env.calls('googlevideo.com').length, 1);
   }
 
-  // ②c 全候选都在中段被拒 → 文案仍要写清「已尝试 N 条直链」，且 0 上传
+  // ②c 全候选都在中段被拒 → 文案仍要写清「已尝试 N 条候选」，且 0 上传
   {
     const env = ytVideoHost({
       media: () => ({
@@ -2570,11 +2601,13 @@ console.log('\n[32] 多候选直链：顺序 / 换候选续传 / 全拒 0 上传
         ],
       }),
       pageChunk: (args, i) => (i % 2 === 0 ? chunkOf(MiB, i) : denied()),
+      mediaFetch: () => vJson(403, {}),
     });
     await env.tool('video_note').run({ url: ID }, {});
     const md = env.state.saved[0].md;
-    ok('全候选中段 403 → 文案含「已尝试 3 条直链」', md.indexOf('已尝试 3 条直链') >= 0, (md.match(/已尝试[^\n]*/) || [''])[0].slice(0, 40));
+    ok('全候选中段 403 → 文案含「已尝试 3 条候选直链」', md.indexOf('已尝试 3 条候选直链') >= 0, (md.match(/已尝试[^\n]*/) || [''])[0].slice(0, 40));
     eq('全候选中段 403 → 每条候选都试过（3 × 2 次请求）', pageInj(env).length, 6);
+    eq('全候选中段 403 → 每条候选回落扩展各 1 次（也失败）', env.calls('googlevideo.com').length, 3);
     eq('全候选中段 403 → 零上传', env.calls('/v1/upload').length, 0);
   }
 
@@ -2590,18 +2623,20 @@ console.log('\n[32] 多候选直链：顺序 / 换候选续传 / 全拒 0 上传
         ],
       }),
       pageChunk: () => denied(),
+      mediaFetch: () => vJson(403, {}),
     });
     const r = await env.tool('video_note').run({ url: ID }, {});
     const md = env.state.saved[0].md;
     ok('全候选 403 → 不抛错，照样产出笔记', typeof r === 'string' && md.indexOf('## 逐字稿') >= 0);
     ok('文案含「下载音频失败（HTTP 403」', md.indexOf('下载音频失败（HTTP 403') >= 0, (md.match(/下载音频失败[^\n]*/) || [''])[0].slice(0, 80));
-    ok('文案含「已尝试 3 条直链」', md.indexOf('已尝试 3 条直链') >= 0, (md.match(/已尝试[^\n]*/) || [''])[0].slice(0, 40));
+    ok('文案含「已尝试 3 条候选直链」', md.indexOf('已尝试 3 条候选直链') >= 0, (md.match(/已尝试[^\n]*/) || [''])[0].slice(0, 40));
     ok('文案含「仅放行开头约 1.2 MiB」', md.indexOf('仅放行开头约 1.2 MiB') >= 0);
     ok('每条候选只探 1 次（3 条 = 3 次页面注入）',
       pageInj(env).length === 3 && [A(140), A(139), A(251)].every((u) => hitsOf(env, u) === 1),
       String(pageInj(env).length));
     eq('全候选 403 → 零上传（不消耗上传配额）', env.calls('/v1/upload').length, 0);
-    eq('全候选 403 → 零扩展 fetch', env.calls('googlevideo.com').length, 0);
+    eq('全候选 403 → 每条候选回落扩展各 1 次（同一候选最多 2 次取流尝试）',
+      env.calls('googlevideo.com').length, 3);
     ok('## 逐字稿 一节：逐字稿未取到：<可归因原因>（含 1.2 MiB 说明）',
       (() => {
         const sec = (md.split('## 逐字稿')[1] || '').split('\n## ')[0];
@@ -2620,11 +2655,12 @@ console.log('\n[32] 多候选直链：顺序 / 换候选续传 / 全拒 0 上传
         ],
       }),
       pageChunk: () => denied(),
+      mediaFetch: () => vJson(403, {}),
     });
     let thrown = '';
     try { await env2.tool('video_transcript').run({ url: ID }, {}); } catch (e) { thrown = String((e && e.message) || e); }
     ok('video_transcript 全候选 403 → 抛中文错误（含 1.2 MiB 与 已尝试 3 条）',
-      thrown.indexOf('仅放行开头约 1.2 MiB') >= 0 && thrown.indexOf('已尝试 3 条直链') >= 0,
+      thrown.indexOf('仅放行开头约 1.2 MiB') >= 0 && thrown.indexOf('已尝试 3 条候选直链') >= 0,
       thrown.slice(0, 120));
     eq('video_transcript 全候选 403 → 零上传', env2.calls('/v1/upload').length, 0);
   }
@@ -2663,6 +2699,7 @@ console.log('\n[32] 多候选直链：顺序 / 换候选续传 / 全拒 0 上传
         ],
       }),
       pageChunk: (args, i) => (String(args[0]) === A(140) ? denied() : (i === 1 ? chunkOf(MiB, 1) : chunkOf(120, 2))),
+      mediaFetch: () => vJson(403, {}),
     });
     await env.tool('video_transcript').run({ url: ID }, {});
     eq('重复候选：同一 URL 只探测 1 次', hitsOf(env, A(140)), 1);
@@ -2677,9 +2714,11 @@ console.log('\n[32] 多候选直链：顺序 / 换候选续传 / 全拒 0 上传
         formats: [{ itag: 140, mimeType: 'audio/mp4', url: A(140), bitrate: 128000 }],
       }),
       pageChunk: (args, i) => (i === 0 ? chunkOf(MiB, 0) : denied()),
+      mediaFetch: () => vJson(403, {}),
     });
     await env.tool('video_note').run({ url: ID }, {});
     eq('recapture 回到同一 URL → 该 URL 只发 2 次（首块 + 1 次续块）', hitsOf(env, A(140)), 2);
+    eq('recapture 回到同一 URL → 扩展只试 1 次（不再打第二遍）', env.calls('googlevideo.com').length, 1);
     eq('recapture 无新直链 → 零上传', env.calls('/v1/upload').length, 0);
   }
 }
@@ -2780,5 +2819,436 @@ const CAP_PLAYER = {
   eq('同样 0 上传', env.calls('/v1/upload').length, 0);
 }
 
+/* ════════════════════════════════════════════════════════════════════════════
+ * [34] 候选切换新语义（2026-12-12 真机卡点）+ 三层兜底顺序 + 直连记忆位置
+ *   真机卡点：首条候选 itag140 页面 `fetchMediaChunk` 返回 fetch-failed（CORS）就把**整次**取流判死，
+ *   没有切到下一条候选（139 实测可整段读）。这里把「候选不可用」与「整次失败」彻底分开。
+ * std: STD-004 | RFC 2119/8174 | 局部失败只归因到候选/通道；「已尝试 N 条候选」只数真实候选
+ * std: STD-158 | RFC 9110（2022）| 每条候选两条通道各最多 1 次取流尝试，recapture 只在全失败后一次
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[34] 候选切换：页面 __err 不算整次失败 / 先回落扩展 / 全失败才 recapture 一次 / 三层兜底');
+{
+  const MiB = 1024 * 1024;
+  const A = (n) => 'https://rr1---sn-x.googlevideo.com/videoplayback?n=' + n;
+  const denied = () => ({ status: 403, contentType: 'text/plain', contentRange: '', bytes: 0, base64: '' });
+  const cers = () => ({ __err: 'fetch-failed', error: 'TypeError' });
+  const okChunk = (n) => ({
+    status: 206, contentType: 'audio/mp4',
+    contentRange: 'bytes 0-' + Math.max(0, n - 1) + '/' + n,
+    bytes: n,
+    base64: (() => { const u = new Uint8Array(n); for (let i = 0; i < n; i++) u[i] = i & 0xff; let b = ''; for (let i = 0; i < n; i += 8192) b += String.fromCharCode.apply(null, u.subarray(i, Math.min(i + 8192, n))); return btoa(b); })(),
+  });
+  const pageInj = (env) => env.state.inject.filter((x) => x.name === 'fetchMediaChunk');
+  const mediaWith = (itags) => () => ({
+    ok: true, videoId: ID, source: 'innertube', expiresInSeconds: '3600',
+    formats: itags.map((t) => ({ itag: t, mimeType: 'audio/mp4', url: A(t), bitrate: t === 140 ? 128000 : 48000 })),
+  });
+  const logsOf = (env) => env.state.dbg.map((e) => String((e && e.text) || ''));
+
+  // ① 候选 1 页面 `__err: fetch-failed`（CORS）→ **不判整次失败** → 同候选回落扩展上下文 206 → 成功
+  {
+    const env = ytVideoHost({ pageChunk: () => cers() });
+    const out = await env.tool('video_transcript').run({ url: ID }, {});
+    eq('页面 __err → 页面只试 1 次', pageInj(env).length, 1);
+    eq('页面 __err → 回落扩展 1 次', env.calls('googlevideo.com').length, 1);
+    ok('回落请求带 Range + credentials:omit',
+      /^bytes=0-\d+$/.test(String((env.calls('googlevideo.com')[0].i.headers || {}).Range || ''))
+      && env.calls('googlevideo.com')[0].i.credentials === 'omit');
+    eq('回落成功 → 上传 1 次', env.calls('/v1/upload').length, 1);
+    ok('回落成功 → 逐字稿正常返回（不是「下载音频失败」）',
+      /逐字稿：共 2 段/.test(out) && out.indexOf('下载音频失败') < 0, out.split('\n').slice(0, 2).join(' | '));
+    ok('日志写明「候选 … 页面取流失败，回落扩展上下文」',
+      logsOf(env).some((t) => /候选.*页面取流失败.*回落扩展上下文/.test(t)),
+      logsOf(env).filter((t) => /页面取流失败/.test(t)).join(' | '));
+  }
+
+  // ② 候选 1（139 最小）两条通道都失败 → 换候选 2（140）成功（每条候选最多 2 次取流尝试）
+  {
+    const env = ytVideoHost({
+      media: mediaWith([140, 139]),
+      pageChunk: (args, i) => {
+        const u = String(args[0]);
+        if (u === A(139)) return cers();
+        return i === 1 ? okChunk(MiB) : okChunk(300);
+      },
+      // 139 在扩展上下文也 403（两条通道都不行）→ 必须换 140
+      mediaFetch: (u) => (String(u).indexOf('n=139') >= 0 ? vJson(403, {}) : vMedia206(100)),
+    });
+    const out = await env.tool('video_transcript').run({ url: ID }, {});
+    eq('候选 1：页面 1 次 + 扩展 1 次（最多 2 次取流尝试）',
+      pageInj(env).filter((x) => String(x.args[0]) === A(139)).length, 1);
+    eq('候选 1：扩展也试了 1 次', env.calls('googlevideo.com').length, 1);
+    eq('候选 2：页面探测 + 续传 1 块', pageInj(env).filter((x) => String(x.args[0]) === A(140)).length, 2);
+    eq('换候选成功 → 上传 1 次', env.calls('/v1/upload').length, 1);
+    eq('上传字节 = 候选 2 的 MiB + 300', env.calls('/v1/upload')[0].i.body.get('file').size, MiB + 300);
+    ok('换候选成功 → 逐字稿正常返回', /逐字稿：共 2 段/.test(out), out.split('\n').slice(0, 2).join(' | '));
+    ok('日志写明「两路都取不到 …，换下一条候选」',
+      logsOf(env).some((t) => /两路都取不到.*换下一条候选/.test(t)),
+      logsOf(env).filter((t) => /换下一条候选/.test(t)).join(' | '));
+  }
+
+  // ③ 全部候选两路都失败 → 文案「已尝试 3 条候选」，页/扩各 3 次，recapture 只多 1 次（同 URL 不重复）
+  {
+    let mediaCalls = 0;
+    const env = ytVideoHost({
+      media: () => { mediaCalls++; return { ok: true, videoId: ID, source: 'innertube', expiresInSeconds: '3600',
+        formats: [
+          { itag: 140, mimeType: 'audio/mp4', url: A(140), bitrate: 128000 },
+          { itag: 139, mimeType: 'audio/mp4', url: A(139), bitrate: 48000 },
+          { itag: 251, mimeType: 'audio/webm', url: A(251), bitrate: 128000 },
+        ] }; },
+      pageChunk: () => cers(),
+      mediaFetch: () => vJson(403, {}),
+    });
+    await env.tool('video_note').run({ url: ID, ocr: false }, {});
+    const md = env.state.saved[0].md;
+    ok('全失败 → 文案含「已尝试 3 条候选直链」', md.indexOf('已尝试 3 条候选直链') >= 0, (md.match(/已尝试[^\n]*/) || [''])[0].slice(0, 60));
+    ok('全失败 → 归因到真实拒方（扩展取流 / HTTP 403）',
+      md.indexOf('下载音频失败（HTTP 403') >= 0, (md.match(/下载音频失败[^\n]*/) || [''])[0].slice(0, 100));
+    eq('全失败 → 页面注入 3 次（每条候选 1 次）', pageInj(env).length, 3);
+    eq('全失败 → 扩展取流 3 次（每条候选 1 次）', env.calls('googlevideo.com').length, 3);
+    eq('全失败 → 零上传', env.calls('/v1/upload').length, 0);
+    ok('recapture 只在全失败后做 1 次（取直链 2 次：首次 + 重取）', mediaCalls === 2, 'mediaCalls=' + mediaCalls);
+    ok('recapture 回来还是同一 URL → 不再打第二遍（无「重新取一次直链后重试」日志）',
+      !logsOf(env).some((t) => t.indexOf('重新取一次直链后重试') >= 0),
+      logsOf(env).filter((t) => /重新取一次直链/.test(t)).join(' | '));
+    ok('每条候选都留了「换下一条候选」日志',
+      logsOf(env).filter((t) => t.indexOf('换下一条候选') >= 0).length === 3,
+      String(logsOf(env).filter((t) => t.indexOf('换下一条候选') >= 0).length));
+  }
+
+  // ④ 单条候选 403 不该触发 recapture（不在单条失败时重取直链）
+  {
+    let mediaCalls = 0;
+    const env = ytVideoHost({
+      media: () => { mediaCalls++; return { ok: true, videoId: ID, source: 'innertube', expiresInSeconds: '3600',
+        formats: [{ itag: 140, mimeType: 'audio/mp4', url: A(140), bitrate: 128000 }] }; },
+      pageChunk: () => cers(),
+    });
+    await env.tool('video_transcript').run({ url: ID }, {});
+    eq('页面 CORS → 回落扩展成功即停（不 recapture）', mediaCalls, 1);
+    eq('回落成功 → 上传 1 次', env.calls('/v1/upload').length, 1);
+  }
+
+  // ⑤ 三层兜底顺序：记忆 → 上传；页面无 video → 不录音、走 content 类降级
+  {
+    // 页面没有可用 <video>（hasVideo:false）→ 一次录音都不启动，降级为素材笔记
+    const env = ytVideoHost({
+      mediaFetch: () => vJson(403, {}),
+      pageChunk: () => cers(),
+      recordProbe: { ok: true, hasVideo: false, duration: 600 },
+    });
+    await env.tool('video_note').run({ url: ID }, {});
+    const md = env.state.saved[0].md;
+    eq('页面无 video → 零 recordStart', env.state.inject.filter((x) => x.name === 'recordStart').length, 0);
+    eq('页面无 video → 零上传', env.calls('/v1/upload').length, 0);
+    ok('页面无 video → content 类降级文案（逐字稿未取到：…取流失败…）',
+      /逐字稿未取到：/.test(md) && /(下载音频失败|服务端取流失败)/.test(md),
+      (md.split('## 逐字稿')[1] || '').split('\n').slice(0, 3).join(' | '));
+    ok('页面无 video → 不冒充「录音转写」', md.indexOf('录音转写') < 0);
+  }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [35] 「有记忆仍打直链」复核：ytNoEgressActive 必须在决定走直链**之前**，且默认即生效
+ *   brief B：记忆 24h 内 → 零 /v1/transcribe；无记忆 → 直链 1 次；forceDirect → 仍直链；
+ *   不依赖调用方显式传 uploadFallback（默认允许上传时即生效）。
+ * std: STD-158 | RFC 9110（2022）| 记忆只决定「先试哪条路」，不改失败归因
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[35] 直连记忆：命中即跳过直链（含日志）/ 无记忆走直链 / forceDirect 覆盖 / 默认参数生效');
+{
+  const T0 = 1700000000000; // 与宿主桩的 now 一致 = 「刚刚失败过」
+  const logsOf = (env) => env.state.dbg.map((e) => String((e && e.text) || ''));
+
+  // ① 记忆 = now（24h 内）→ video_note 默认参数：零 /v1/transcribe、直接 /v1/upload
+  {
+    const env = ytVideoHost({ store: { 'yt:noEgressAt': T0 } });
+    await env.tool('video_note').run({ url: ID }, {});
+    eq('命中记忆 → 零 /v1/transcribe', env.calls('/v1/transcribe').length, 0);
+    eq('命中记忆 → 直接 /v1/upload 1 次', env.calls('/v1/upload').length, 1);
+    ok('命中记忆 → 日志可见「跳过直链（24h 内已知后端无 YouTube 出口）」',
+      logsOf(env).some((t) => t.indexOf('跳过直链（24h 内已知后端无 YouTube 出口）') >= 0),
+      logsOf(env).filter((t) => /跳过直链|直连/.test(t)).join(' | '));
+    ok('命中记忆 → 笔记仍产出逐字稿', env.state.saved.length === 1 && env.state.saved[0].md.indexOf('## 逐字稿') >= 0);
+  }
+
+  // ② 无记忆 → 先试直链 1 次（不误跳过）
+  {
+    const env = ytVideoHost();
+    await env.tool('video_note').run({ url: ID }, {});
+    eq('无记忆 → 直链 1 次', env.calls('/v1/transcribe').length, 1);
+    ok('无记忆 → 不出现「跳过直链」日志',
+      !logsOf(env).some((t) => t.indexOf('跳过直链') >= 0), logsOf(env).filter((t) => /跳过直链/.test(t)).join(' | '));
+  }
+
+  // ③ forceDirect:true → 即使有记忆也先试直链（用户换了网络/后端可自愈）
+  {
+    const env = ytVideoHost({ store: { 'yt:noEgressAt': T0 } });
+    await env.tool('video_note').run({ url: ID, forceDirect: true }, {});
+    eq('forceDirect:true → 直链 1 次', env.calls('/v1/transcribe').length, 1);
+  }
+
+  // ④ 记忆已超 24h → 回到直链优先（自动重试出口）
+  {
+    const env = ytVideoHost({ store: { 'yt:noEgressAt': T0 - 25 * 60 * 60 * 1000 } });
+    await env.tool('video_note').run({ url: ID }, {});
+    eq('超 24h → 先试直链 1 次', env.calls('/v1/transcribe').length, 1);
+  }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [36] 上传候选改「码率升序」：itag139（≈3.7MB）先于 itag140（≈9.5MB）
+ *      2026-12-12 真机：本机链路 50–70KB/s，10 分钟音频的 140（9.5MB）结构上 >150s 并挂死过一次；
+ *      上传兜底的目标是「先把逐字稿拿到」，所以按**体积最小先试**，音质让位。
+ *      直链路径（后端自己取流）仍用 pickMedia().audio = 最佳音质，语义一字不改。
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[36] audioCandidatesForUpload：码率升序 / 混流排最后 / 白名单过滤 / 上限 5');
+{
+  const A = (n) => 'https://rr1---sn-x.googlevideo.com/videoplayback?n=' + n;
+  const MUX18 = 'video/mp4; codecs="avc1.42001E, mp4a.40.2"';
+  const formats = [
+    { itag: 140, mimeType: 'audio/mp4; codecs="mp4a.40.2"', url: A(140), bitrate: 128000 },
+    { itag: 139, mimeType: 'audio/mp4; codecs="mp4a.40.5"', url: A(139), bitrate: 48000 },
+    { itag: 251, mimeType: 'audio/webm; codecs="opus"', url: A(251), bitrate: 50000 },
+    { itag: 18, mimeType: MUX18, url: A(18), bitrate: 96000, height: 360 },
+  ];
+  const cands = V.audioCandidatesForUpload(formats);
+  eq('候选顺序 = 139 → 251 → 18 → 140（码率升序）', cands.map((f) => f.itag), [139, 251, 18, 140]);
+  eq('候选里保留 url/mimeType/itag/bitrate（宿主直接取 url）',
+    Object.keys(cands[0]).sort(), ['bitrate', 'itag', 'mimeType', 'url']);
+  eq('混流 18 带 muxed:true', cands.find((f) => f.itag === 18).muxed, true);
+  ok('纯音频不带 muxed 字段（与 pickMedia 同形状）', cands.filter((f) => f.itag !== 18).every((f) => !('muxed' in f)));
+
+  const picked = V.pickMedia(formats);
+  eq('直链路径 audio 仍是最佳音质 140', [picked.audio.itag, picked.audio.url], [140, A(140)]);
+  eq('pickMedia 的 audioCandidates 语义不变（仍是码率降序）',
+    picked.audioCandidates.map((f) => f.itag), [140, 139, 251, 18]);
+  ok('两套排序互不影响（同一份 formats 两种顺序）',
+    JSON.stringify(picked.audioCandidates.map((f) => f.itag)) !== JSON.stringify(cands.map((f) => f.itag)));
+
+  // 过滤：非白名单 / 空 url / 纯视频轨 / 非对象，一律不进候选
+  eq('非法域名 + 空 url + 纯视频轨 + null/字符串 全部被过滤',
+    V.audioCandidatesForUpload([
+      { itag: 140, mimeType: 'audio/mp4', url: 'https://evil.example/x', bitrate: 1 },
+      { itag: 139, mimeType: 'audio/mp4', url: '   ', bitrate: 1 },
+      { itag: 137, mimeType: 'video/mp4; codecs="avc1"', url: A(137), bitrate: 1 },
+      { itag: 251, mimeType: 'audio/webm', url: A(251), bitrate: 50000 },
+      null, 'nope', 42,
+    ]).map((f) => f.itag), [251]);
+  eq('非数组 → 空数组（不抛）', [V.audioCandidatesForUpload(null), V.audioCandidatesForUpload(undefined)], [[], []]);
+
+  // 缺 bitrate 视为 +∞（有码率的先试），同码率再按容器档位
+  eq('缺 bitrate 排在有 bitrate 的后面',
+    V.audioCandidatesForUpload([
+      { itag: 140, mimeType: 'audio/mp4', url: A(140) },
+      { itag: 139, mimeType: 'audio/mp4', url: A(139), bitrate: 48000 },
+    ]).map((f) => f.itag), [139, 140]);
+  eq('同码率：audio/mp4 → audio/webm → 混流',
+    V.audioCandidatesForUpload([
+      { itag: 18, mimeType: MUX18, url: A(18), bitrate: 48000 },
+      { itag: 251, mimeType: 'audio/webm', url: A(251), bitrate: 48000 },
+      { itag: 139, mimeType: 'audio/mp4', url: A(139), bitrate: 48000 },
+      { itag: 249, mimeType: 'audio/webm', url: A(249), bitrate: 48000 },
+    ]).map((f) => f.itag), [139, 251, 249, 18]);
+
+  // 上限：默认 5、显式 max 更小则取更小、更大则夹到 5
+  const many = [139, 140, 251, 249, 250, 18].map((it, i) => ({
+    itag: it, mimeType: it === 18 ? MUX18 : 'audio/mp4', url: A(it), bitrate: 1000 * (i + 1),
+  }));
+  eq('默认上限 5 条', V.audioCandidatesForUpload(many).length, 5);
+  eq('max=2 → 只留最小的 2 条', V.audioCandidatesForUpload(many, 2).map((f) => f.itag), [139, 140]);
+  eq('max=99 → 夹到上限 5', V.audioCandidatesForUpload(many, 99).length, 5);
+  eq('max 非法 → 回默认 5', [V.audioCandidatesForUpload(many, 0).length, V.audioCandidatesForUpload(many, 'x').length], [5, 5]);
+
+  /* 宿主接线：上传兜底的**起点**换成最小候选（139），直链路径仍是 140。
+   * 这条断言盯的是「结构上把 9.5MB 排在 3.7MB 前面」这个真机致命点是否被改掉。
+   */
+  const MiB = 1024 * 1024;
+  const b64Of = (n, seed) => {
+    const u = new Uint8Array(n);
+    for (let i = 0; i < n; i++) u[i] = (i + (seed || 0)) & 0xff;
+    let bin = '';
+    for (let i = 0; i < n; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, Math.min(i + 8192, n)));
+    return btoa(bin);
+  };
+  const chunkOf = (n, seed, total, status) => ({
+    status: status || 206,
+    contentType: 'audio/mp4',
+    contentRange: status === 200 ? '' : 'bytes 0-' + Math.max(0, n - 1) + '/' + (total === undefined ? n : total),
+    bytes: n,
+    base64: b64Of(n, seed),
+  });
+  const mediaStub = {
+    ok: true, videoId: ID, source: 'innertube', expiresInSeconds: '3600',
+    formats: [
+      { itag: 140, mimeType: 'audio/mp4', url: A(140), bitrate: 128000 },
+      { itag: 139, mimeType: 'audio/mp4', url: A(139), bitrate: 48000 },
+    ],
+  };
+  {
+    const env = ytVideoHost({
+      media: () => mediaStub,
+      pageChunk: (args, i) => (i === 0 ? chunkOf(MiB, 0, MiB + 300) : chunkOf(300, 1, MiB + 300)),
+    });
+    await env.tool('video_transcript').run({ url: ID }, {});
+    const pageInj = env.state.inject.filter((x) => x.name === 'fetchMediaChunk');
+    const tr = env.calls('/v1/transcribe')[0];
+    const out = await env.tool('video_transcript').run({ url: ID }, {});
+    eq('直链路径（/v1/transcribe）仍用最佳音质 140',
+      JSON.parse(tr.i.body).media_url, A(140));
+    ok('上传兜底第一条取流 = 最小候选 139', String(pageInj[0].args[0]) === A(139),
+      String(pageInj[0] && pageInj[0].args[0]));
+    eq('上传字节来自 139（MiB + 300）', env.calls('/v1/upload')[0].i.body.get('file').size, MiB + 300);
+    ok('上传成功 → 逐字稿正常', /逐字稿：共 2 段/.test(out), out.split('\n')[0]);
+  }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [37] 分块健壮性：单块 45s 墙钟超时 → 同 offset 重试 1 次；2MB 一档进度日志
+ *      真机 2026-12-12：9.5MB 取到第 10 块后下一次请求 >90s 不返回（CDN 限速）；
+ *      原来一超时就把整条候选判死 → 这里要求「同 offset 再给一次机会」，仍超时才换候选。
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[37] 单块超时重试 1 次 / 连续两次超时才换候选 / 进度日志每 2MB 一条');
+{
+  const MiB = 1024 * 1024;
+  const A = (n) => 'https://rr1---sn-x.googlevideo.com/videoplayback?n=' + n;
+  const b64Of = (n, seed) => {
+    const u = new Uint8Array(n);
+    for (let i = 0; i < n; i++) u[i] = (i + (seed || 0)) & 0xff;
+    let bin = '';
+    for (let i = 0; i < n; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, Math.min(i + 8192, n)));
+    return btoa(bin);
+  };
+  const chunkOf = (n, seed, total) => ({
+    status: 206,
+    contentType: 'audio/mp4',
+    contentRange: 'bytes 0-' + Math.max(0, n - 1) + '/' + (total === undefined ? n : total),
+    bytes: n,
+    base64: b64Of(n, seed),
+  });
+  const pageInj = (env) => env.state.inject.filter((x) => x.name === 'fetchMediaChunk');
+  const hitsOf = (env, u) => pageInj(env).filter((x) => String(x.args[0]) === u).length;
+  const logsOf = (env, re) => env.state.dbg.map((e) => String(e.text)).filter((t) => re.test(t));
+
+  // ① 首块超时 → 同 offset 重试一次成功（不换候选、不回落扩展）
+  {
+    const TOTAL = MiB + 300;
+    const env = ytVideoHost({
+      fastChunkTimeout: true,
+      pageChunk: (args, i) => (i === 0 ? 'hang' : (i === 1 ? chunkOf(MiB, 1, TOTAL) : chunkOf(300, 2, TOTAL))),
+    });
+    const out = await env.tool('video_transcript').run({ url: ID }, {});
+    eq('首块超时后重试：页面注入 3 次（超时 + 重试 + 第二块）', pageInj(env).length, 3);
+    eq('重试用的是同一个 offset（0）', [pageInj(env)[0].args[1], pageInj(env)[1].args[1]], [0, 0]);
+    ok('重试留了可归因日志', logsOf(env, /页面取流单块超时/).length === 1, logsOf(env, /单块超时/).join(' | '));
+    eq('重试成功 → 零扩展取流', env.calls('googlevideo.com').length, 0);
+    eq('重试成功 → 上传 1 次', env.calls('/v1/upload').length, 1);
+    eq('重试成功 → 上传字节 = MiB + 300', env.calls('/v1/upload')[0].i.body.get('file').size, MiB + 300);
+    ok('重试成功 → 逐字稿正常', /逐字稿：共 2 段/.test(out), out.split('\n')[0]);
+  }
+
+  // ② 连续两次超时（首块 + 重试）→ 该候选在页面通道放弃 → 回落扩展（也失败）→ 换候选 2 成功
+  {
+    const env = ytVideoHost({
+      fastChunkTimeout: true,
+      media: () => ({
+        ok: true, videoId: ID, source: 'innertube', expiresInSeconds: '3600',
+        formats: [
+          { itag: 140, mimeType: 'audio/mp4', url: A(140), bitrate: 128000 },
+          { itag: 139, mimeType: 'audio/mp4', url: A(139), bitrate: 48000 },
+        ],
+      }),
+      pageChunk: (args, i) => {
+        const u = String(args[0]);
+        if (u === A(139)) return 'hang'; // 最小候选（139）页面通道一直挂住
+        return i === 2 ? chunkOf(MiB, 1) : chunkOf(300, 2);
+      },
+      mediaFetch: (u) => (String(u).indexOf('n=139') >= 0 ? vJson(403, {}) : vMedia206(100)),
+    });
+    const out = await env.tool('video_transcript').run({ url: ID }, {});
+    eq('连续两次超时 → 候选 1（139）共 2 次页面请求', hitsOf(env, A(139)), 2);
+    eq('候选 1 页面放弃后回落扩展 1 次（403）', env.calls('googlevideo.com').length, 1);
+    eq('换到候选 2（140）继续（探测 + 1 块）', hitsOf(env, A(140)), 2);
+    eq('换候选后上传 1 次', env.calls('/v1/upload').length, 1);
+    ok('换候选后逐字稿正常', /逐字稿：共 2 段/.test(out), out.split('\n')[0]);
+    // 超时日志一条（说明「同 offset 重试 1 次」），最终放弃仍由「两路都取不到 → 换下一条候选」记录
+    eq('超时日志 1 条：说明同 offset 重试已发生', logsOf(env, /页面取流单块超时/).length, 1);
+    ok('页面通道放弃后有「换下一条候选」的记录', logsOf(env, /换下一条候选/).length >= 1, logsOf(env, /换下一条候选/).join(' | '));
+  }
+
+  // ③ 进度日志：5.5MB 只打 2 条（2MB / 4MB），格式 `取流 <n>/<total>MB · <s>s`
+  {
+    const TOTAL = 5767168; // 5.5 MiB
+    const sizes = [MiB, MiB, MiB, MiB, MiB, TOTAL - 5 * MiB];
+    const env = ytVideoHost({ pageChunk: (args, i) => chunkOf(sizes[Math.min(i, sizes.length - 1)], i, TOTAL) });
+    await env.tool('video_transcript').run({ url: ID }, {});
+    const prog = logsOf(env, /^取流 /);
+    eq('5.5MB / 1MB 一块 → 进度日志 2 条（不是 6 条）', prog.length, 2);
+    ok('格式 = `取流 <n>/<total>MB · <s>s`', prog.every((t) => /^取流 \d+\.\d\/\d+\.\d+MB · \d+s$/.test(t)),
+      prog.join(' | '));
+    eq('首条 2.0/5.5MB、次条 4.0/5.5MB', prog.map((t) => t.split(' · ')[0]), ['取流 2.0/5.5MB', '取流 4.0/5.5MB']);
+    eq('上传字节 = 5.5MiB', env.calls('/v1/upload')[0].i.body.get('file').size, TOTAL);
+    ok('不再有旧的「页面取流 N 块」日志（已换成 2MB 档）', logsOf(env, /页面取流 \d+ 块/).length === 0);
+  }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [38] 轮询预算起点 = 上传成功（真机 transcript-timeout 回归）
+ * 真机：取流 101.8s + 上传 23.8s 把 180s 预算吃掉，只剩 ~54s < 转写 87s → 误报转写超时。
+ * 断言三件事：① 预算不再被取流/上传吃掉；② 预算仍是有界的（不会无限放大）；③ 预算值留痕可查。
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[38] 轮询预算起点=上传成功：取流/上传慢不吃转写预算，但预算仍有界');
+{
+  const idle = () => ({ ok: true, status: 200, text: async () => '', json: async () => ({}), headers: vHdrs({}) });
+  const SEG55 = Array.from({ length: 85 }, (_, i) => ({ start: i * 3, text: '第 ' + (i + 1) + ' 句' }));
+
+  // ① 取流 100s + 上传 20s + 转写 90s：90s < 180s → 必须拿到 85 段（旧实现 elapsed=210s 会直接超时）
+  {
+    let acceptedAt = 0;
+    const env = ytVideoHost({
+      fetchImpl: async (u, i, st) => {
+        const url = String(u);
+        if (url.indexOf('googlevideo.com') >= 0) { st.advance(100000); return vMedia206(100); }
+        if (url.indexOf('/v1/transcribe') >= 0) return vJson(403, { detail: 'Network is unreachable' });
+        if (url.indexOf('/v1/upload') >= 0) { st.advance(20000); acceptedAt = st.now(); return vJson(202, { jobId: 'job-85' }); }
+        if (url.indexOf('/v1/jobs/') >= 0) {
+          if (st.now() - acceptedAt < 90000) return vJson(200, { status: 'running' });
+          return vJson(200, { status: 'done', language: 'zh', segments: SEG55 });
+        }
+        return idle();
+      },
+    });
+    const r = await env.tool('video_transcript').run({ url: ID }, {});
+    ok('取流 100s + 上传 20s + 转写 90s → 不超时（拿到 85 段）',
+      /逐字稿：共 85 段/.test(r) && r.indexOf('转写超时') < 0, r.split('\n')[1]);
+    eq('85 条时间戳行', (r.match(/^\[\d+:\d\d\] /gm) || []).length, 85);
+    const logs = env.state.dbg.map((e) => String(e.text || e.msg || e.message || ''));
+    ok('日志留痕：poll 预算 180s（起点=上传成功）',
+      logs.some((t) => t.indexOf('poll 预算 180s（起点=上传成功）') >= 0),
+      logs.filter((t) => t.indexOf('poll 预算') >= 0).join(' | ') || logs.slice(-3).join(' | '));
+  }
+
+  // ② 上传后一直 not done：取流/上传再慢也不放大预算（180s / 2s ≈ 91 次），仍按时超时
+  {
+    const env = ytVideoHost({
+      fetchImpl: async (u, i, st) => {
+        const url = String(u);
+        if (url.indexOf('googlevideo.com') >= 0) { st.advance(300000); return vMedia206(100); }
+        if (url.indexOf('/v1/transcribe') >= 0) return vJson(403, { detail: 'Network is unreachable' });
+        if (url.indexOf('/v1/upload') >= 0) { st.advance(60000); return vJson(202, { jobId: 'job-hang' }); }
+        if (url.indexOf('/v1/jobs/') >= 0) return vJson(200, { status: 'running' });
+        return idle();
+      },
+    });
+    let msg = '';
+    try { await env.tool('video_transcript').run({ url: ID }, {}); } catch (e) { msg = String((e && e.message) || e); }
+    ok('上传后 181s 仍未 done → 仍按时超时（转写超时，不假成功）', /转写超时/.test(msg), msg.slice(0, 100));
+    const polls = env.calls('/v1/jobs/job-hang').length;
+    ok('预算没被无限放大：轮询 ≈ 91 次（180s / 2s）', polls >= 85 && polls <= 95, String(polls) + ' 次');
+  }
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);
+
+

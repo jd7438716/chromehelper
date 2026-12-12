@@ -558,9 +558,9 @@ console.log('\n[7] 宿主层：工具注册 / 短链 / 身份 / 转写 / OCR / �
   }
 
   // 工具注册：独立闸门（基础 24 = 21 + page_wait / page_dom + tab_record）
-  eq('只加载 bilibili → 27 个工具', loadHost().host.tools.length, 27);
+  eq('只加载 bilibili → 30 个工具', loadHost().host.tools.length, 30);
   eq('不带 bilibili / douyin → 24 个工具', loadHost({ bilibili: false, douyin: false }).host.tools.length, 24);
-  eq('douyin + bilibili → 34 个工具', loadHost({ douyin: true }).host.tools.length, 34);
+  eq('douyin + bilibili → 37 个工具', loadHost({ douyin: true }).host.tools.length, 37);
   ok('bili_info / bili_note 已注册', ['bili_info', 'bili_note'].every((n) => !!loadHost().tool(n)));
 
   {
@@ -1259,6 +1259,457 @@ console.log('\n[12] 文档：skill「合集」小节 / HANDOFF / README');
   for (const w of ['bili_collection', 'youtube_collection', '30']) ok('HANDOFF 含「' + w + '」', handoff.indexOf(w) >= 0);
   const readme = await readFile('README.md', 'utf8');
   ok('README 含两个合集工具', readme.indexOf('bili_collection') >= 0 && readme.indexOf('youtube_collection') >= 0);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * 三新工具（bili_transcript / bili_ocr / bili_batch）专用宿主桩
+ *   section [7] 的 loadHost 在块作用域内，[14]/[15] 需要自己的桩：
+ *   能按 tabId 还原「正在注入的是第几页」，并可让指定页注入失败（单页失败用例）。
+ *   std: STD-014 | 项目测试口径 | vm 沙箱 + 注入桩；绝不联网、绝不真等
+ * ════════════════════════════════════════════════════════════════════════════ */
+function jsonResp(status, body) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => (body === undefined ? '' : JSON.stringify(body)),
+    json: async () => (body === undefined ? null : body),
+  };
+}
+
+function mkBiliHost(cfg = {}) {
+  const state = { fetchCalls: [], injectCalls: [], sleeps: [], notes: [], tabsRemoved: [], created: [], logs: [] };
+  const store = Object.assign({}, cfg.store || {});
+  const pages = cfg.pages || [{ cid: '111', page: 1, part: 'P1' }, { cid: '222', page: 2, part: 'P2' }];
+  const pageOfTab = new Map();
+  let vnow = 1700000000000;
+  const rawFor = (id, page) => {
+    const hit = pages.find((p) => p.page === page) || { cid: '', page };
+    return {
+      videoData: {
+        bvid: id, aid: '1', cid: String(hit.cid), title: '作品 ' + id, desc: '简介', pic: '',
+        owner: { mid: '42', name: 'UP' }, stat: { view: 100 }, duration: 60, pubdate: 0,
+        pages,
+      },
+      playinfo: { data: { dash: {
+        audio: [{ baseUrl: 'https://upos-sz-mirror.bilivideo.com/a.m4s' }],
+        video: [{ baseUrl: 'https://upos-sz-mirror.bilivideo.com/v.m4s' }],
+      } } },
+      videoSrc: '',
+    };
+  };
+  const tabs = {
+    query: async () => [],
+    get: async (id) => {
+      const made = state.created.find((c) => c.id === id);
+      if (made) return { id, status: 'complete', url: made.url };
+      return { id, status: 'complete', url: 'https://www.bilibili.com/video/' + (cfg.tabBvid || BV) + '/' };
+    },
+    create: async (o) => {
+      const id = 100 + state.created.length;
+      const url = (o && o.url) || '';
+      state.created.push({ id, url });
+      const m = /[?&]p=(\d+)/.exec(url);
+      pageOfTab.set(id, m ? Math.floor(Number(m[1])) : 1);
+      return { id, status: 'complete', url };
+    },
+    update: async () => ({}),
+    remove: async (id) => { state.tabsRemoved.push(id); },
+  };
+  const injectFor = cfg.inject || ((req) => {
+    const name = req.func && req.func.name;
+    const tabId = req.target && req.target.tabId;
+    const page = pageOfTab.get(tabId) || 1;
+    if (name === 'biliInfo') {
+      const id = String(req.args[0]);
+      if (cfg.failPage && page === cfg.failPage) return { __err: cfg.failReason || '页面结构变更：没找到 __INITIAL_STATE__' };
+      return { ok: true, source: 'ssr', pageIdentity: { bvid: id, source: 'pathname' }, raw: rawFor(id, page), debug: {} };
+    }
+    if (name === 'biliComments') return { ok: true, comments: [], hasArea: false, login: false };
+    return { ok: true };
+  });
+  const chromeStub = {
+    tabs,
+    scripting: {
+      executeScript: async (req) => {
+        const tabId = req.target && req.target.tabId;
+        state.injectCalls.push({
+          name: req.func && req.func.name,
+          args: req.args,
+          world: req.world,
+          page: pageOfTab.get(tabId) || 1,
+        });
+        return [{ result: injectFor(req) }];
+      },
+    },
+  };
+  if (cfg.storage !== false) {
+    chromeStub.storage = {
+      local: {
+        get: async (k) => ({ [k]: store[k] }),
+        set: async (obj) => { Object.assign(store, obj); },
+        remove: async (k) => { delete store[k]; },
+      },
+    };
+  }
+  const s = {
+    console, URL, setTimeout, clearTimeout, AbortController,
+    fetch: async (u, i2) => {
+      state.fetchCalls.push({ u: String(u), i: i2 || {} });
+      if (cfg.fetchImpl) return cfg.fetchImpl(String(u), i2 || {}, state);
+      return jsonResp(200, {});
+    },
+    chrome: chromeStub,
+  };
+  const FakeDate = class extends Date { static now() { return vnow; } };
+  s.Date = FakeDate;
+  s.globalThis = s;
+  vm.createContext(s);
+  const files = cfg.bilibili === false ? [pageCode, hostCode] : [code, pageCode, hostCode];
+  for (const f of files) vm.runInContext(f, s);
+  const host = s.CHROME_HOST.makeHost({
+    getDouyinBackend: () => ({
+      base: cfg.base === undefined ? 'https://douyin-helper.xiaozhai.dev' : cfg.base,
+      token: cfg.token === undefined ? 'tok-SECRET-123' : cfg.token,
+    }),
+    sleep: (ms) => { state.sleeps.push(ms); vnow += Number(ms) || 0; return Promise.resolve(); },
+    now: () => vnow,
+    saveNote: cfg.saveNote === undefined ? ((text, name) => state.notes.push({ text, name })) : cfg.saveNote,
+    onLog: (ev) => state.logs.push(ev),
+  });
+  return { host, state, store, tool: (n) => host.tools.find((t) => t.name === n) };
+}
+
+async function runBiliTool(env, name, input) {
+  const t = env.tool(name);
+  if (!t) throw new Error('工具未注册：' + name);
+  try { return { ok: true, out: await t.run(input || {}, {}) }; }
+  catch (err) { return { ok: false, msg: String((err && err.message) || err) }; }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [13] 直链候选与回落（AC5 / MT-01 / MT-02）
+ *   std: STD-005 | OWASP ASVS 4.0.3 V5 | 全部候选（含 backupUrl / backup_url）逐个过白名单
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[13] 直链候选与回落（AC5：backupUrl / backup_url / 白名单）');
+{
+  const A = 'https://upos-sz-mirror.bilivideo.com/audio.m4s';
+  const S = 'https://cdn.bilivideo.com/a.m4s';
+
+  const r1 = B.pickPlayAddr({ dash: { audio: [{ baseUrl: 'blob:https://x', backupUrl: S }] } });
+  ok('AC5 backupUrl（字符串）作为候选', r1.ok === true && r1.audio === S && r1.audioSource === 'dash', r1.audio);
+
+  const r2 = B.pickPlayAddr({ dash: { audio: [{ baseUrl: 'blob:x', backupUrl: ['data:audio', 'https://evil.example/a.m4s', S] }] } });
+  ok('AC5 backupUrl 数组逐项过白名单（前两项非法 → 取第三项）', r2.ok === true && r2.audio === S, String(r2.audio));
+
+  const r3 = B.pickPlayAddr({ dash: { video: [{ baseUrl: 'blob:x', backup_url: 'https://x.hdslb.com/v.m4s' }] } });
+  ok('AC5 backup_url（下划线）同样生效', r3.ok === true && /hdslb/.test(r3.video) && r3.videoSource === 'dash', r3.video);
+
+  const r4 = B.pickPlayAddr({ dash: { audio: [{ baseUrl: A, backupUrl: S }] } });
+  ok('AC5 主链合法时优先主链（不改既有优先级）', r4.audio === A, r4.audio);
+
+  const r5 = B.pickPlayAddr({ dash: {
+    audio: [{ baseUrl: 'blob:x', backupUrl: ['data:audio', 'https://evil.example/a.m4s', 'https://bilivideo.com.evil.example/a.m4s'] }],
+    video: [{ baseUrl: 'https://evil.example/v.m4s', backup_url: 'blob:y' }],
+  } }, 'data:video/mp4;base64,AA');
+  eq('AC5 全部候选非法 → blocked-domain', [r5.ok, r5.reason], [false, 'blocked-domain']);
+  ok('AC5 blocked detail 非空且 ≤200', typeof r5.detail === 'string' && r5.detail.length > 0 && r5.detail.length <= 200, r5.detail);
+
+  ok('AC5 白名单拒绝 http / 非白名单主机',
+    B.isAllowedMediaUrl('http://cdn.bilivideo.com/a') === false
+    && B.isAllowedMediaUrl('https://cdn.example.com/a') === false
+    && B.isAllowedMediaUrl('https://bilivideo.com.evil.example/a') === false);
+
+  const r6 = B.pickPlayAddr({ dash: { audio: [{ backupUrl: [null, 42, '', S] }] } });
+  ok('AC5 脏候选（null / 数字 / 空串）跳过不抛', r6.ok === true && r6.audio === S, String(r6.audio));
+
+  const r7 = B.pickPlayAddr({ dash: { audio: [{ baseUrl: A }], video: [{ baseUrl: 'https://x.bilivideo.com/v.m4s' }] } }, 'https://x.bilivideo.com/dom.m4s');
+  eq('AC5 回归：audio / video 都取 dash', [r7.audio, r7.audioSource, r7.videoSource], [A, 'dash', 'dash']);
+
+  const r8 = B.pickPlayAddr({ dash: { audio: [{ baseUrl: A }] } }, 'https://x.bilivideo.com/dom.m4s');
+  eq('AC5 回归：DOM 兜底只补 video', [r8.videoSource, r8.audio], ['dom', A]);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [14] 三新工具：注册 / schema / 闸门 / 未配置零外发（AC1 / AC2 / AC3）
+ *   MT-03 / MT-04 / MT-05
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[14] 三新工具：注册 / schema / 闸门 / 未配置零外发（AC1/AC2/AC3）');
+{
+  // AC1：注册 + schema（全部在 if (BILIBILI) 内）
+  {
+    const env = mkBiliHost();
+    ok('AC1 三个新工具都注册', ['bili_transcript', 'bili_ocr', 'bili_batch'].every((n) => !!env.tool(n)));
+    for (const n of ['bili_transcript', 'bili_ocr', 'bili_batch']) {
+      const sc = env.tool(n).input_schema || {};
+      const props = sc.properties || {};
+      ok('AC1 ' + n + ' schema 含 url（string）', !!(props.url && props.url.type === 'string'));
+      ok('AC1 ' + n + ' required 为空数组', Array.isArray(sc.required) && sc.required.length === 0);
+    }
+    const ocr = env.tool('bili_ocr').input_schema.properties;
+    eq('AC1 ocrMaxFrames 是 integer', ocr.ocrMaxFrames && ocr.ocrMaxFrames.type, 'integer');
+    const b = env.tool('bili_batch').input_schema.properties;
+    eq('AC1 urls 是 array of string', [b.urls.type, b.urls.items && b.urls.items.type], ['array', 'string']);
+    eq('AC1 bili_batch 其余参数类型正确',
+      [b.pStart.type, b.pEnd.type, b.limit.type, b.intervalMs.type, b.reset.type, b.transcript.type, b.ocr.type],
+      ['integer', 'integer', 'integer', 'integer', 'boolean', 'boolean', 'boolean']);
+    ok('AC1 batch.limit 描述写明「默认 500」', /默认 500/.test(b.limit.description));
+    ok('AC1 batch.intervalMs 描述写明「下限 1500」', /下限 1500/.test(b.intervalMs.description));
+    ok('AC1 batch.reset 描述写明不动 bili:seen', /bili:seen/.test(b.reset.description));
+    ok('AC1 transcript/ocr 工具描述写明需要后端 token', /token/.test(env.tool('bili_transcript').description)
+      && /token/.test(env.tool('bili_ocr').description));
+  }
+
+  // AC2：闸门（未加载 bilibili.js → 24 个工具，与既有守门断言同口径）
+  {
+    const off = mkBiliHost({ bilibili: false });
+    eq('AC2 未加载 lib/bilibili.js → 24 个工具（数字不变）', off.host.tools.length, 24);
+    ok('AC2 闸门关闭时三个新工具都不注册', ['bili_transcript', 'bili_ocr', 'bili_batch'].every((n) => !off.tool(n)));
+    eq('AC2 只加载 bilibili → 30 个工具', mkBiliHost().host.tools.length, 30);
+  }
+
+  // AC3：未配置 → transcript / ocr 抛可归因错误且零请求零注入
+  {
+    const t = mkBiliHost({ base: '', token: '' });
+    const r1 = await runBiliTool(t, 'bili_transcript', { url: BV });
+    ok('AC3 未配置 bili_transcript 抛「未配置」', r1.ok === false && r1.msg.indexOf('未配置') >= 0, r1.msg && r1.msg.slice(0, 40));
+    eq('AC3 未配置 transcript → 零 fetch 零注入', [t.state.fetchCalls.length, t.state.injectCalls.length], [0, 0]);
+    const r2 = await runBiliTool(t, 'bili_ocr', { url: BV });
+    ok('AC3 未配置 bili_ocr 抛「未配置」', r2.ok === false && r2.msg.indexOf('未配置') >= 0, r2.msg && r2.msg.slice(0, 40));
+    eq('AC3 未配置 ocr → 仍零 fetch 零注入', [t.state.fetchCalls.length, t.state.injectCalls.length], [0, 0]);
+  }
+
+  // AC3：未配置 → batch 只读页面（0 fetch）+ 正文写提醒 + 不编造 [mm:ss]
+  {
+    const b = mkBiliHost({ base: '', token: '' });
+    const r = await runBiliTool(b, 'bili_batch', { url: BV });
+    ok('AC3 未配置 bili_batch 仍产出（页面数据照常）', r.ok === true, r.ok ? '' : r.msg);
+    eq('AC3 未配置 batch → 零 fetch', b.state.fetchCalls.length, 0);
+    eq('AC3 batch 只落一个 md', b.state.notes.length, 1);
+    ok('AC3 md 写「未配置抖音助手后端」', b.state.notes[0].text.indexOf('未配置抖音助手后端') >= 0);
+    ok('AC3 md 不含伪造的 [mm:ss] 行', !/\n\[\d{2}:\d{2}\]/.test(b.state.notes[0].text));
+  }
+
+  // AC3 / AC1：配置了后端但 401 → 透传「后端认证失败（401）」，不重试
+  {
+    const env = mkBiliHost({ fetchImpl: () => jsonResp(401, { detail: 'x' }) });
+    const r = await runBiliTool(env, 'bili_transcript', { url: BV });
+    ok('AC3 后端 401 → bili_transcript 报「401」', r.ok === false && r.msg.indexOf('401') >= 0, r.msg && r.msg.slice(0, 60));
+    eq('AC3 401 只发一次 POST（不重试）', env.state.fetchCalls.filter((c) => c.u.endsWith('/v1/transcribe')).length, 1);
+  }
+
+  // 成功形态：摘要首行 + [mm:ss] 行 / 截图小节（不落盘）
+  {
+    const env = mkBiliHost({
+      fetchImpl: (u) => (u.endsWith('/v1/transcribe')
+        ? jsonResp(202, { jobId: 'j1' })
+        : jsonResp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 4, text: '第一段' }] })),
+    });
+    const r = await runBiliTool(env, 'bili_transcript', { url: BV });
+    ok('AC1 bili_transcript 首行是摘要', r.ok === true && /^逐字稿：/.test(r.out), r.out && r.out.slice(0, 30));
+    ok('AC1 bili_transcript 输出 [mm:ss] 行', r.out.indexOf('[00:00] 第一段') >= 0);
+    eq('AC1 bili_transcript 不落盘', env.state.notes.length, 0);
+  }
+  {
+    const env = mkBiliHost({
+      fetchImpl: (u) => (u.endsWith('/v1/ocr')
+        ? jsonResp(202, { jobId: 'o1' })
+        : jsonResp(200, { status: 'done', ocr_segments: [{ start: 0, end: 2, text: '幻灯片一' }], screenshots: [{ t: 1, url: '/assets/o1/0.jpg' }] })),
+    });
+    const r = await runBiliTool(env, 'bili_ocr', { url: BV });
+    ok('AC1 bili_ocr 首行摘要 + ## 截图 小节', r.ok === true && /^画面文字：/.test(r.out) && r.out.indexOf('## 截图') >= 0, r.out && r.out.slice(0, 30));
+    ok('AC1 bili_ocr 截图写后端 /assets/ 绝对地址', r.out.indexOf('(https://douyin-helper.xiaozhai.dev/assets/o1/0.jpg)') >= 0);
+  }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [15] 多 P 纯函数 + 宿主集成（AC4 / MT-06 / MT-07 / MT-08 / MT-09）
+ *   std: STD-004 | RFC 2119/8174 | 未知统计 MUST NOT 写 0；未完成写清原因
+ *   std: STD-038/STD-040 | 进度并集 + ISO-8601；单写者
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[15] 多 P：页范围纯函数 / BV#cid 去重 / 宿主批量流水线（AC4）');
+{
+  const five = Array.from({ length: 5 }, (_, k) => ({ cid: String(k + 1), page: k + 1, part: 'P' + (k + 1) }));
+  const twoPages = five.slice(0, 2);
+  const many = Array.from({ length: 600 }, (_, k) => ({ cid: 'c' + k, page: k + 1, part: '' }));
+
+  // 纯函数：expandPages
+  eq('AC4 expandPages 默认全页', B.expandPages(twoPages).map((p) => p.page), [1, 2]);
+  eq('AC4 expandPages {pEnd:2} → 2 页', B.expandPages(five, { pEnd: 2 }).map((p) => p.page), [1, 2]);
+  eq('AC4 expandPages {pStart:2} → 从 P2 起', B.expandPages(five, { pStart: 2 }).map((p) => p.page), [2, 3, 4, 5]);
+  eq('AC4 expandPages {pStart:5,pEnd:3} → []', B.expandPages(five, { pStart: 5, pEnd: 3 }), []);
+  eq('AC4 expandPages {pStart:0} 夹到 1', B.expandPages(five, { pStart: 0 }).map((p) => p.page), [1, 2, 3, 4, 5]);
+  eq('AC4 600 页 + 缺省 → 500', B.expandPages(many).length, 500);
+  eq('AC4 {limit:0} 夹到 1', B.expandPages(many, { limit: 0 }).length, 1);
+  eq('AC4 {limit:999} 夹到 500', B.expandPages(many, { limit: 999 }).length, 500);
+  eq('AC4 expandPages 脏输入不抛（无页号 = 脏值丢弃）', [B.expandPages(null).length, B.expandPages(['x', null, {}]).length], [0, 0]);
+
+  // 纯函数：去重键 / 进度 key
+  eq('AC4 pageItemKey 用 cid', B.pageItemKey(BV, 2, '222'), BV + '#222');
+  eq('AC4 pageItemKey cid 空 → p+page', B.pageItemKey(BV, 2, ''), BV + '#p2');
+  eq('AC4 pageItemKey 非 BV → 空串', B.pageItemKey('nope', 1, '1'), '');
+  ok('AC4 multipageKey 形态 bili:multipage:<8hex>', /^bili:multipage:[0-9a-f]{8}$/.test(B.multipageKey(BV)), B.multipageKey(BV));
+  ok('AC4 不同 BV → 不同 multipageKey', B.multipageKey(BV) !== B.multipageKey(BV2));
+  eq('AC4 非 BV → 空 multipageKey', B.multipageKey('xxx'), '');
+
+  // 纯函数：buildPageCollection
+  const infoP1 = {
+    bvid: BV, cid: '111', page: 1, pageTitle: 'P1', title: '标题 A',
+    owner: { mid: '42', name: '某UP' }, desc: '简介', duration: 60, pubDate: '2023-11-15',
+    stat: { view: 100 }, statsKnown: true, statsFound: { view: true },
+  };
+  const infoP2 = {
+    bvid: BV, cid: '222', page: 2, pageTitle: 'P2', title: '标题 A',
+    owner: { mid: '42', name: '某UP' }, desc: '简介', duration: 60, pubDate: '2023-11-15', statsKnown: false,
+  };
+  const doc = B.buildPageCollection({
+    items: [{ info: infoP1, comments: [] }, { info: infoP2, comments: [], commentsReason: '评论区未加载' }],
+    failures: [{ id: BV + '#333', error: '页面结构变更：x' }],
+    untried: 1,
+    skippedDuplicates: 2,
+    url: 'https://www.bilibili.com/video/' + BV + '/',
+    fetchedAt: '2026-12-12',
+  });
+  eq('AC4 同 BV 不同 cid → count 2（不再按 bvid 折叠）', doc.count, 2);
+  ok('AC4 文件名 B站多P - N页 - 日期.md', /^B站多P - 2页 - 2026-12-12\.md$/.test(doc.fileName), doc.fileName);
+  ok('AC4 frontmatter source / count / skipped_duplicates',
+    doc.md.indexOf('source: "bilibili-multipage"') >= 0 && /^count: 2$/m.test(doc.md) && /^skipped_duplicates: 2$/m.test(doc.md));
+  ok('AC4 目录 4 列表头', doc.md.indexOf('| # | 页 | 标题 | cid |') >= 0);
+  eq('AC4 目录 2 行（含页号）', doc.md.split('\n').filter((l) => /^\| \d+ \| P\d+ \|/.test(l)).length, 2);
+  ok('AC4 小节标题带 P1 / P2', doc.md.indexOf('## P1 P1') >= 0 && doc.md.indexOf('## P2 P2') >= 0);
+  ok('AC4 未完成小节：失败逐条 + 后续未尝试',
+    doc.md.indexOf('## 未完成') >= 0 && doc.md.indexOf('- ' + BV + '#333：页面结构变更：x') >= 0 && doc.md.indexOf('后续 1 页未尝试') >= 0);
+  ok('AC4 stats_known:false → 数据行「未取到」不写 0', doc.md.indexOf('- 数据：未取到') >= 0);
+  const dupDoc = B.buildPageCollection({ items: [{ info: infoP1 }, { info: Object.assign({}, infoP1) }], fetchedAt: '2026-12-12' });
+  eq('AC4 同一 BV#cid 只入队一次', dupDoc.count, 1);
+
+  const countInfo = (env) => env.state.injectCalls.filter((c) => c.name === 'biliInfo').length;
+
+  // 宿主集成：两页视频默认全页 → 注入 2 次（发现页复用，不重复抓）
+  {
+    const env = mkBiliHost({ base: '', token: '' });
+    const r = await runBiliTool(env, 'bili_batch', { url: BV });
+    ok('AC4 两页视频批量成功', r.ok === true, r.ok ? '' : r.msg);
+    eq('AC4 两页 → biliInfo 恰好注入 2 次', countInfo(env), 2);
+    ok('AC4 相邻两页间隔 ≥1500ms', env.state.sleeps.length >= 1 && env.state.sleeps.every((ms) => ms >= 1500), JSON.stringify(env.state.sleeps));
+    eq('AC4 只落一个 md', env.state.notes.length, 1);
+    ok('AC4 md 含两页小节', env.state.notes[0].text.indexOf('## P1') >= 0 && env.state.notes[0].text.indexOf('## P2') >= 0);
+    ok('AC4 摘要行序固定（成功 · 未完成 · 跳过已完成 · 重复 · 未尝试）',
+      /成功 2 · 未完成 0 · 跳过已完成 0 · 重复 0 · 未尝试 0/.test(r.out), r.out.split('\n')[1]);
+  }
+
+  // 宿主集成：pStart:2 pEnd:2 → 只处理第 2 页
+  {
+    const env = mkBiliHost({ base: '', token: '' });
+    const r = await runBiliTool(env, 'bili_batch', { url: BV, pStart: 2, pEnd: 2 });
+    eq('AC4 pStart:2 pEnd:2 → 只注入 1 次', countInfo(env), 1);
+    ok('AC4 落盘 md 只有 P2 小节', r.ok === true && env.state.notes[0].text.indexOf('## P2') >= 0 && env.state.notes[0].text.indexOf('## P1') < 0);
+  }
+
+  // 宿主集成：limit:1 → 本次 1 页，摘要「未尝试 1」
+  {
+    const env = mkBiliHost({ base: '', token: '' });
+    const r = await runBiliTool(env, 'bili_batch', { url: BV, limit: 1 });
+    eq('AC4 limit:1 → 只抓 1 页', countInfo(env), 1);
+    ok('AC4 limit:1 → 摘要含「未尝试 1」', r.ok === true && /未尝试 1/.test(r.out), r.out && r.out.split('\n')[1]);
+  }
+
+  // 宿主集成：第 2 页失败 → 仍产出，进「未完成」
+  {
+    const env = mkBiliHost({ base: '', token: '', failPage: 2 });
+    const r = await runBiliTool(env, 'bili_batch', { url: BV });
+    ok('AC4 单页失败仍落盘（ok===true）', r.ok === true && env.state.notes.length === 1, r.ok ? '' : r.msg);
+    ok('AC4 md 含「## 未完成」+ 失败原因', env.state.notes[0].text.indexOf('## 未完成') >= 0 && /页面结构变更/.test(env.state.notes[0].text));
+    ok('AC4 第 1 页仍在正文', env.state.notes[0].text.indexOf('## P1') >= 0);
+    ok('AC4 摘要写「未完成 1」+ 前 3 条错误', /未完成 1/.test(r.out) && /页面结构变更/.test(r.out), r.out && r.out.split('\n')[1]);
+  }
+
+  // 宿主集成：断点续跑（只做剩余页）+ 全部完成提示 + reset 重抓
+  {
+    const env = mkBiliHost({ base: '', token: '' });
+    await runBiliTool(env, 'bili_batch', { url: BV, pStart: 1, pEnd: 1 }); // 先只做 P1
+    const before = countInfo(env);
+    const r2 = await runBiliTool(env, 'bili_batch', { url: BV });
+    ok('AC4 二次运行：md 只含剩余页（已完成页不再进正文）',
+      r2.ok === true && env.state.notes[env.state.notes.length - 1].text.indexOf('## P2') >= 0
+      && countInfo(env) - before <= 2, 'inject=+' + (countInfo(env) - before));
+    ok('AC4 二次运行摘要含「跳过已完成 1」', /跳过已完成 1/.test(r2.out), r2.out.split('\n')[1]);
+    const r3 = await runBiliTool(env, 'bili_batch', { url: BV });
+    ok('AC4 全部完成后提示「没有可处理的页」+ reset:true', /没有可处理的页/.test(r3.out) && /reset:true/.test(r3.out), r3.out.slice(0, 60));
+    const beforeReset = countInfo(env);
+    const r4 = await runBiliTool(env, 'bili_batch', { url: BV, reset: true });
+    eq('AC4 reset:true 重新抓全部 2 页', [countInfo(env) - beforeReset, r4.ok], [2, true]);
+  }
+
+  // 宿主集成：?p=N 且未传 pStart/pEnd → 只该页（R5 单页语义不变）
+  {
+    const env = mkBiliHost({ base: '', token: '' });
+    const r = await runBiliTool(env, 'bili_batch', { url: 'https://www.bilibili.com/video/' + BV + '/?p=2' });
+    eq('AC4 /R5 ?p=2 → 只注入 1 次', countInfo(env), 1);
+    ok('AC4 /R5 落盘 md 只含 P2', r.ok === true && env.state.notes[0].text.indexOf('## P2') >= 0 && env.state.notes[0].text.indexOf('## P1') < 0);
+  }
+
+  // 宿主集成：多链接 + 跨链接去重
+  {
+    const env = mkBiliHost({ base: '', token: '', pages: [{ cid: '1', page: 1, part: 'P1' }] });
+    const r = await runBiliTool(env, 'bili_batch', {
+      urls: ['https://www.bilibili.com/video/' + BV + '/', 'https://www.bilibili.com/video/' + BV2 + '/'],
+    });
+    ok('AC4 多链接：两个 BV 都在文件里', r.ok === true
+      && env.state.notes[0].text.indexOf(BV) >= 0 && env.state.notes[0].text.indexOf(BV2) >= 0);
+    eq('AC4 多链接：每个 BV 各抓 1 页', countInfo(env), 2);
+  }
+  {
+    const env = mkBiliHost({ base: '', token: '', pages: [{ cid: '1', page: 1, part: 'P1' }] });
+    const link = 'https://www.bilibili.com/video/' + BV + '/';
+    const r = await runBiliTool(env, 'bili_batch', { urls: [link, link], pStart: 1, pEnd: 1 });
+    eq('AC4 相同 BV#cid 重复给两次 → 只抓 1 次', countInfo(env), 1);
+    ok('AC4 摘要「重复 1」', /重复 1/.test(r.out), r.out && r.out.split('\n')[1]);
+  }
+
+  // 宿主集成：intervalMs 下限 + 反了的页范围
+  {
+    const env = mkBiliHost({ base: '', token: '' });
+    const r = await runBiliTool(env, 'bili_batch', { url: BV, intervalMs: 0 });
+    ok('AC4 intervalMs:0 → 实际 sleep 仍 ≥1500ms', r.ok === true && env.state.sleeps.length >= 1 && env.state.sleeps.every((ms) => ms >= 1500), JSON.stringify(env.state.sleeps));
+  }
+  {
+    const env = mkBiliHost({ base: '', token: '' });
+    const r = await runBiliTool(env, 'bili_batch', { url: BV, pStart: 5, pEnd: 3 });
+    ok('AC4 pStart>pEnd → 报「页范围不合法」', r.ok === false && /页范围不合法/.test(r.msg), r.msg && r.msg.slice(0, 40));
+    eq('AC4 页范围反了不白跑注入', env.state.injectCalls.length, 0);
+  }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [16] 文档同步（AC7）+ 静态守卫（AC1 / MT-10 / MT-11）
+ * ════════════════════════════════════════════════════════════════════════════ */
+console.log('\n[16] 文档与静态守卫：README / skill / 文案单源 / name 唯一');
+{
+  const readme = await readFile('README.md', 'utf8');
+  ok('AC7 README 写「B 站 6（」', readme.indexOf('B 站 6（') >= 0);
+  ok('AC7 README 写「基础 44 个工具」', readme.indexOf('基础 44 个工具') >= 0);
+  ok('AC7 README 写「共 54 个」', readme.indexOf('共 54 个') >= 0);
+  ok('AC7 README 工具表三行（bili_transcript / bili_ocr / bili_batch）',
+    [/^\| `bili_transcript` \|/m, /^\| `bili_ocr` \|/m, /^\| `bili_batch` \|/m].every((re) => re.test(readme)));
+  const pLine = /^.*\*\*B 站分 P\*\*.*$/m.exec(readme);
+  ok('AC7 「B 站分 P」不再写「不批量」且提到 bili_batch',
+    !!pLine && pLine[0].indexOf('不批量') < 0 && pLine[0].indexOf('bili_batch') >= 0, pLine && pLine[0].slice(0, 60));
+  const skill = await readFile('skills/bilibili-to-markdown.md', 'utf8');
+  const reqLine = /^requires:\s*\[(.+)\]$/m.exec(skill);
+  ok('AC7 skill requires 单行且含三新工具',
+    !!reqLine && ['bili_transcript', 'bili_ocr', 'bili_batch'].every((n) => reqLine[1].indexOf(n) >= 0), reqLine && reqLine[1]);
+  ok('AC7 skill 有「## 多 P 批量（bili_batch）」小节', skill.indexOf('## 多 P 批量（bili_batch）') >= 0);
+  ok('AC7 skill 既有「## 合集」小节未被破坏', skill.indexOf('## 合集（bili_collection）') >= 0);
+  const idx = JSON.parse(await readFile('skills/index.json', 'utf8'));
+  ok('AC7 skills/index.json 仍是合法 JSON 且含 bilibili-to-markdown.md',
+    Array.isArray(idx) && idx.indexOf('bilibili-to-markdown.md') >= 0);
+  const hostSrc = await readFile('lib/host-chrome.js', 'utf8');
+  ok('AC7 host 未手抄 page-range / batch-empty 文案（中文单源）',
+    hostSrc.indexOf('页范围不合法') < 0 && hostSrc.indexOf('这次没有可处理的页') < 0);
+  ok('AC1 三个 name 字面量在 host 里各只出现 1 次',
+    ['bili_transcript', 'bili_ocr', 'bili_batch'].every((n) => hostSrc.split("name: '" + n + "'").length - 1 === 1));
+  ok('AC1 三个新工具都在 if (BILIBILI) 闸门内（出现在 bili_collection 注册之后）',
+    hostSrc.indexOf("name: 'bili_transcript'") > hostSrc.indexOf("name: 'bili_collection'"));
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

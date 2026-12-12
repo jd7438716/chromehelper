@@ -265,10 +265,16 @@
   /**
    * 给每个工具套一层调试日志（B2.1）：进入记「<name> 开始」，结束记耗时与 ok/err。
    * **不改任何工具实现**；只复制工具对象、替换 run。
+   * 失败出口统一（lib/errors.js）：日志记 `类型 · 原 message`，抛回的新 Error 末尾带
+   * 「类型：<kind>」「下一步：<next>」——用户/模型看后两行就能决策，不用读源码猜。
+   * std: STD-004 | RFC 2119/8174 | 失败必须可归因并给出可执行下一步
    * std: STD-005 | OWASP ASVS 4.0.3 V7 | 入参经 DEBUGLOG.redact 脱敏后才落日志
    */
   function withDebugLog(tool) {
     if (!tool || typeof tool.run !== 'function' || tool.__debugLogged) return tool;
+    const cat = (err) => (typeof ERRCAT !== 'undefined' && ERRCAT && typeof ERRCAT.classify === 'function'
+      ? ERRCAT.classify(err)
+      : null);
     return Object.assign({}, tool, {
       __debugLogged: true,
       run: async (input, ctx) => {
@@ -279,9 +285,16 @@
           dbgLog({ kind: 'tool', text: tool.name + ' 完成 · ' + (Date.now() - t0) + 'ms · ok' });
           return out;
         } catch (err) {
-          const msg = String((err && err.message) || err || '').split('\n')[0];
-          dbgLog({ kind: 'tool', level: 'error', text: tool.name + ' 失败 · ' + (Date.now() - t0) + 'ms · ' + msg });
-          throw err;
+          const c = cat(err);
+          dbgLog({
+            kind: 'error',
+            level: 'error',
+            text: tool.name + ' 失败 · ' + (Date.now() - t0) + 'ms · '
+              + (c ? c.kind + ' · ' + c.message : String((err && err.message) || err || '')),
+            meta: c ? { tool: tool.name, cat: c.kind, code: c.code } : { tool: tool.name },
+          });
+          if (!c || typeof ERRCAT.decorate !== 'function') throw err;
+          throw ERRCAT.decorate(err, c);
         }
       },
     });

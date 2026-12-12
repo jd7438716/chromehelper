@@ -53,13 +53,13 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | **多标签** | 列 / 切 / 开（可后台）/ 关。操作目标是显式状态，**不跟着浏览器焦点跑** |
 | **跨域 iframe** | 逐帧扫描主 frame 与所有子 frame（含跨域、含嵌套两级以上）；点的时候按 id→frame 路由到元素所在的 frame |
 | **联网** | `web_search` / `read_url` 调 DeepSeek REST 搜索与抓取 |
-| **视频转笔记** | YouTube → Obsidian 学习笔记：**有字幕用字幕**（零成本，行为不变）；无字幕时配了后端走 ASR 逐字稿；可选画面文字 + 截图（最多列 20 张）；frontmatter 带封面 / 频道 id / 章节。字幕与 player 走页面注入（扩展 origin 发 player 请求会被 YouTube 403）；失败可归因（直链常绑 IP），不编造内容 |
+| **视频转笔记** | YouTube → Obsidian 学习笔记：**有字幕用字幕**（零成本，行为不变）；无字幕时配了后端走 ASR 逐字稿；可选画面文字 + 截图（最多列 20 张）；frontmatter 带封面 / 频道 id / 章节。字幕与 player 走页面注入（扩展 origin 发 player 请求会被 YouTube 403）；失败可归因（直链常绑 IP），不编造内容。**无字幕音频按固定三层取，逐层降级**：① 直链投递（VISIONOS 客户端签的 `googlevideo` URL → `POST /v1/transcribe`，**秒级**，前提是后端能出网直连 YouTube；有 `yt:noEgressAt` 24h 记忆时自动跳过）→ ② 扩展下载 → `POST /v1/upload`（约 **10–30 秒**；页面内 1MiB 分块优先、失败回落扩展上下文 fetch，候选 itag 逐条切换）→ ③ 实时录音兜底（`tab_record` / 页面内 `captureStream`，**≈ 实时 1×**，10 分钟视频约 10 分钟；只在 ①② 都失败且页面有可播 `<video>` 时启用，笔记会写「本次为录音转写（实时 N 秒）」） |
 | **抖音转笔记** | 单个抖音作品的文案 / 话题 / 数据 / 图文作品图片链接 / 封面 / 公开评论 → Obsidian 风格 `.md`；笔记带 `cover` 与 `image_count`、正文 `## 图片`（`![图片 N](url)` / `![封面](url)` / `（页面未提供图片）`）；**配了后端时默认自动带逐字稿与画面文字**（`transcript` / `ocr` 不传 = auto；没配 token 就不请求并在笔记正文各写一行提醒），要原样素材传 `false`；图片只写 URL、不下载、不做本地 OCR，只接受抖音 CDN 域名、外域丢弃（`embedImages:true` 时才本地转 base64 内嵌，见下）；评论默认 30 条（可到 50）、每条含作者/正文/点赞/时间；只读、一次一个视频、不传 cookie、不批量遍历主页；**身份校验失败会报错，不会交付别的作品**；作者排除站点导航（`/user/self` 的「我的」）、统计来自页面 DOM（限域在作品信息区/动作栏，逐项判定，解析不到写「未取到」而不是 0）、标题为去话题短标题（≤60，完整原文仍在正文；整条文案只有话题时回落原文、可能保留 `#`）、评论只保留正文（嵌套回复标 `isReply`，普通评论的 `@提及` 不当页面前缀删掉） |
 | **抖音收藏夹 / 合集批量** | 收藏夹 / 合集 / 主页作品列表页 → **一个**合集 Markdown（目录 + 未完成小节）；默认不限量（`limit` 0 / 省略 = 不限，上限 500），按作品 id 全局去重（跨收藏夹/跨合集/跨次），串行 + 间隔 ≥1.5s，单条失败不中断，连续 3 条或风控/登录即停；进度与去重索引本地保存、可断点续跑（`reset` 清进度 / `forgetSeen` 清去重索引）；**合集默认不 OCR**（只出清单 + 每条小节），要每条画面文字才传 `ocr:true`（成本 × 条数）；只读、会滚动列表加载更多 |
 | **抖音逐字稿** | `douyin_transcript`：浏览器把播放直链发给你配置的抖音助手后端转写，2s 轮询返回带 `[mm:ss]` 的分段文本（约 30 秒 / 4 分钟视频）；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**（未传：设置里配了 token 就自动带；没配就不请求后端、笔记照常产出并提醒「未配置抖音助手后端」），`false` 强制关、`true` 强制开；后端地址默认 `https://douyin-helper.xiaozhai.dev`，需要先在 ⚙ 填 token，未配置/401/429/5xx/超时/没拿到播放地址/0 段全部中文可归因，失败时文案笔记照常产出 |
 | **抖音画面 OCR** | `douyin_ocr`（或 `douyin_note({ocr:true})`）：把播放直链发给同一个后端抽帧识别**画面文字**，返回 `[mm:ss]` 分段 + 关键截图地址（约 4 分钟 40 帧、10–20 秒）；**默认 auto**（配了后端 token 就自动带；没配就不请求、笔记正文写「画面文字：未配置后端，本次未生成」），`ocr:false` 可强制关；截图是后端 `/assets/` 的公开只读地址（只列 URL，不下载、不转存），笔记最多列 20 张；404（未部署）/401/429/5xx/超时全部中文可归因，失败时文案笔记照常产出 |
 | **抖音学习笔记（默认交付）** | 默认就按七段骨架（一句话结论 / 概念卡 / 操作步骤 / 原理与公式 / 易错点 / 自测题 / 时间锚点索引）**重构** → `save_note({filename, content})` 落盘：`douyin_note({ comments: 30 })`（逐字稿/OCR auto）取原料后重构；只有用户说「原样 / 不要重构 / 只要素材」才直接交付原始 md。skill 明写两条禁令：不贴逐字稿原文、不编造视频没讲的步骤。图片可选 base64 内嵌（`douyin_note({embedImages:true})`，离线可看，4MB 上限） |
-| **B 站转笔记** | 单个 B 站视频作品 → Obsidian 风格 `.md`（frontmatter + 简介 / 数据 / 评论 + 可选 `## 逐字稿` / `## 画面文字` / `## 截图`）；**没有字幕接口（需 wbi 签名），统一走后端 ASR**：浏览器把播放直链 + `Referer` 发给同一个后端，约 30 秒 / 4 分钟视频；`transcript` / `ocr` 默认 auto（配了 token 才请求，没配就零外发 + 正文提醒）；文件名 `<标题> - <bvid>.md`，多 P 只处理 `?p=` 指定的那一页（标题带 part）；只读、一次一个作品；**身份不符（页面 BV ≠ 请求 BV）不落盘、不交付**；番剧 / 课程不支持 |
+| **B 站转笔记** | 单个 B 站视频作品 → Obsidian 风格 `.md`（frontmatter + 简介 / 数据 / 评论 + 可选 `## 逐字稿` / `## 画面文字` / `## 截图`）；**没有字幕接口（需 wbi 签名），统一走后端 ASR**：浏览器把播放直链 + `Referer` 发给同一个后端，约 30 秒 / 4 分钟视频；`transcript` / `ocr` 默认 auto（配了 token 才请求，没配就零外发 + 正文提醒）；文件名 `<标题> - <bvid>.md`，多 P 单页用 `?p=`（标题带 part），整条批量见 `bili_batch`；只读、一次一个作品；**身份不符（页面 BV ≠ 请求 BV）不落盘、不交付**；番剧 / 课程不支持 |
 | **笔记库** | 保存的笔记（视频/抖音/通用/合集）自动入库到本机 IndexedDB；顶栏 📚 可搜索（标题/作者/标签/链接）、预览、复制、重新下载、删除索引；单条正文上限 5 MB，超限只存元信息 |
 | **长对话** | 超预算自动把老轮次压成工作记录，会话不会撑爆 |
 | **会话** | 历史对话可搜索（标题+正文）、导出 Markdown、双击改名；底部常驻累计 token（填了单价才估算费用） |
@@ -92,7 +92,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 
 | 模式 | 工具集 | 联网方式 | 费用 |
 |---|---|---|---|
-| **Agent** | **基础 41 个工具**：浏览器与页面 21（15 个 `browser_*` + `page_request` / `page_probe` / `page_wait` / `page_dom` / `self_diag` / `source_read`）+ 标签页录音 1（`tab_record`）+ 视频 3（`video_transcript` / `video_note` / `youtube_collection`）+ 抖音 7（`douyin_info` / `douyin_note` / `douyin_batch` / `douyin_collection` / `douyin_transcript` / `douyin_ocr` / `save_note`）+ B 站 3（`bili_info` / `bili_note` / `bili_collection`）+ 笔记库 3（`note_list` / `note_get` / `note_delete`）+ `web_search` / `read_url` / `load_skill`；开启「开发者模式」后再加 **10 个**（5 个 `devtools_*` + 5 个 `debug_*`），共 51 个 | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
+| **Agent** | **基础 44 个工具**：浏览器与页面 21（15 个 `browser_*` + `page_request` / `page_probe` / `page_wait` / `page_dom` / `self_diag` / `source_read`）+ 标签页录音 1（`tab_record`）+ 视频 3（`video_transcript` / `video_note` / `youtube_collection`）+ 抖音 7（`douyin_info` / `douyin_note` / `douyin_batch` / `douyin_collection` / `douyin_transcript` / `douyin_ocr` / `save_note`）+ B 站 6（`bili_info` / `bili_note` / `bili_collection` / `bili_transcript` / `bili_ocr` / `bili_batch`）+ 笔记库 3（`note_list` / `note_get` / `note_delete`）+ `web_search` / `read_url` / `load_skill`；开启「开发者模式」后再加 **10 个**（5 个 `devtools_*` + 5 个 `debug_*`），共 54 个 | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
 | **Chat** | 只有服务端工具 `deepseek_web_search` / `deepseek_read_url` | 模型在服务端搜索 | **免服务费**，只算 token |
 
 两种模式**硬隔离，不能混用**。这是实测结论，和文档里"可以混用"不一致：Chat Completions 里混装服务端搜索 + 自定义工具会**静默丢弃**服务端搜索；Anthropic 端点上虽然返回 200，但一旦本轮触发深度搜索，模型视野被子搜索工具占据、自定义工具被遮蔽。
@@ -186,6 +186,9 @@ docs/                         开发环境说明、交接文档
 | `bili_info` | 读单个 B 站作品的标题 / UP主 / 封面 / 统计 / 时长 / 发布 / 简介 / 评论；只读、不落盘、**不发后端请求**；身份以页面路径的 BV 为准（pathname > canonical），不符就报错；`comments` 默认 20（上限 50） |
 | `bili_note` | 把 B 站作品整理成 Obsidian 风格 `.md`（frontmatter + 简介 / 数据 / 评论 + 可选 `## 逐字稿` / `## 画面文字` / `## 截图`）并下载、入笔记库；`transcript` / `ocr` 未传 = auto（配了后端 token 才请求，没配就零外发 + 正文提醒），`false` 强制关、`true` 强制开；无字幕时走后端 ASR（`media_url` + `Referer`）；文件名 `<标题> - <bvid>.md`；多 P 只处理 `?p=`（`p` 可覆盖）；身份不符不落盘；`saveNote:false` 只回预览 |
 | `bili_collection` | B 站合集 / 系列页 → 一个合集 `.md`（目录 + 每条小节 + 未完成）；默认不限量（`limit` 0/省略 = 不限，上限 500）、按 BV 号全局去重（`bili:seen`）、串行间隔 ≥1500ms（默认 2500）、单条失败进「未完成」、可断点续跑（`reset` 只清当前列表进度）；逐字稿 auto、画面 OCR 恒关；只读、不点赞/投币/收藏/关注 |
+| `bili_transcript` | 单视频逐字稿（`[mm:ss]` 分段、不落盘）；**需要先在 ⚙ 配后端 token**，未配 → 零请求零注入 + 中文可归因；一次一个作品；只用播放音频直链 + `Referer`，不上传 cookie、不做本地转写；0 段明说「不代表没有语音」 |
+| `bili_ocr` | 单视频画面文字（抽帧 OCR，`[mm:ss]` 分段）+ 关键截图地址；同后端同 token，`ocrMaxFrames` 默认 40（1–80）、间隔固定 1s；截图是后端 `/assets/` 公开只读地址（只列 URL、不下载）；不做本地 OCR；0 段且 0 截图 = 失败（不冒充「没有内容」） |
+| `bili_batch` | 一条多 P 视频（或 `urls` 多条链接）→ **一份**「B 站多P」`.md`；按 `pStart`/`pEnd` 取页（默认全页、本次上限 500）、按 `BV+cid` 去重、串行间隔 ≥1500ms（默认 2500）、单页失败进「未完成」、断点续跑（`reset` 只清本视频进度）；`?p=N` 单页语义不变；逐字稿 auto、画面 OCR 默认关；只读 |
 | `youtube_collection` | YouTube 播放列表 → 一个合集 `.md`；默认不限量（`limit` 0/省略 = 不限，上限 500）、按 videoId 全局去重（`youtube:seen`）、串行间隔 ≥1500ms（默认 2500）、字幕优先、无字幕走 ASR（auto）、OCR 恒关、单条失败进「未完成」、可断点续跑；只读、不订阅/点赞/收藏 |
 | `web_search` / `read_url` | REST 搜索 / 抓取（结果含 `authority`、`rerank_score`） |
 | `load_skill` | 取 Skill 正文（渐进式披露） |
@@ -270,9 +273,10 @@ node dev/test-douyin-collection.mjs # 抖音收藏夹/合集批量：链接归�
 node dev/test-douyin-transcript.mjs # 抖音逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与体积 / 图片内嵌与 4MB 预算（219 项）
 node dev/test-douyin-ocr.mjs # 抖音画面 OCR：工具与 schema 契约 / 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done（段+截图绝对地址）/ 固定 180s 超时 / 截图路径白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / 合集 schema 默认关 / token 合规（176 项）
 node dev/test-notes.mjs      # 笔记库：纯函数 / 存储层（内存适配器）/ 宿主自动入库 / note_list·note_get·note_delete（91 项）
-node dev/test-bilibili.mjs   # B 站：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级 / 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / 合集纯函数与宿主集成 / skill 与文档（428 项）
+node dev/test-bilibili.mjs   # B 站：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级（含 backup 候选）/ 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / 合集纯函数与宿主集成 / 三新工具（逐字稿·画面文字·多P批量）与多 P 纯函数 / skill 与文档（534 项）
 node dev/test-recorder.mjs   # 标签页录音：消息协议 / MediaRecorder 分片 / 停止与错误码 / 宿主接线 / 页面内 captureStream 路径（148 项）
 node dev/test-debug-log.mjs  # 本机调试日志：脱敏（token/authorization/cookie/query）/ 环形缓冲 / debug_* 工具与导出（49 项）
+node dev/test-errors.mjs     # 失败语义统一：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / self_diag·debug_export 计数接线（151 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 ```
 
@@ -303,6 +307,15 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 启动语义、密钥放置、排障清单全部在 **[docs/dev-setup.md](docs/dev-setup.md)**；接手项目先读 **[docs/HANDOFF.md](docs/HANDOFF.md)**。
 
+## YouTube 取流为什么这么难
+
+- **直链是一次性票据**：`ip=` 绑出口、`expire≈6h`、`c=` 客户端身份、`sig=` 签名；改其中任何一个参数就 `403`（Range 也一样）。
+- **能读多远由 client 决定**：`android_vr` 自 2026-08-17 起全量 `403`；`web` 系被强制 SABR（响应里没有直链）；`visionos` / `tv_samsung` 能拿到整段。
+- **所以顺序固定**：页面数据（SABR 时无 url）→ innertube 客户端矩阵（`visionos` → `tv_samsung` → `ANDROID` → `IOS`）→ 直链投递 / 下载上传 → 录音兜底。
+- **别在「换清晰度 / 换 Range」上花时间**：真机实测无效——同一 itag 换 Range 仍 `403`，问题在票据与客户端身份，不在分段。
+
+客户端参数不是猜的，照抄 yt-dlp 源码：`_video.py:144`（`_DEFAULT_CLIENTS`）、`_base.py:313-329`（visionos）、`_base.py:384-397`（tv_samsung）。
+
 ## 现状
 
 **已实测**（真 Chrome/Edge + 自动化）
@@ -310,7 +323,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**2964 项单测**全通过（17 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / agent / skills / sessions / compact）
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**3115 项单测**全通过（18 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact）
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**
@@ -330,7 +343,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - [ ] **截图兜底** —— 需要多模态模型，DeepSeek 文本模型不适用
 - [ ] **B 站字幕接口** —— `player/v2` 要 wbi 签名，本版统一走后端 ASR（不是「视频没字幕」）
 - [ ] **B 站番剧 / 课程** —— `/bangumi/play/`、`/cheese/`、`/read/` 不支持，只处理 `/video/BV…`
-- [ ] **B 站分 P** —— 一次只处理 URL 指定的那一 P（不批量）
+- [ ] **B 站分 P** —— 单页工具（`bili_info` / `bili_note`）仍只处理 URL 指定的那一 P；要整条批量用 `bili_batch`（`pStart`/`pEnd`，默认上限 500 页、串行间隔 ≥1500ms、按 `BV+cid` 去重，失败进「未完成」可续跑）
 - [ ] **Skill 无签名** —— 从 URL 导入时无法验证来源，请先看清内容
 - [ ] **YouTube 字幕正文 / 本机出口被判 bot**（2026-12-12 实测，本机环境）—— `timedtext` 一律 `200` + 空 body、直链仅放行开头约 1.2 MiB ⇒ 无字幕视频拿不到音频；扩展已改为**如实降级**（笔记照常产出、只标原因），不重试、不消耗上传配额
 - [ ] **YouTube 上一条的规避** —— 换出口 IP / 给后端配置可出网代理；扩展侧不做 PO token
@@ -355,15 +368,25 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 设置面板标题右侧有版本号，点 **「运行诊断」** 会就地打印权限与页面注入状态。
 
-| 现象 | 原因 / 处理 |
-|---|---|
-| 点了发送没反应、状态栏空白 | 老版本的 SW-port 问题，已随"运行时移入侧栏页"消失；先看版本号是不是旧的 |
-| `Attempting to use a disconnected port object` | 旧面板页残留：重载扩展时已打开的侧栏不会自动关闭。关掉侧栏重开 |
-| `页面脚本执行失败：…` | 注入函数抛了真实异常，消息即原因 |
-| `没有返回结果` | 注入函数引用了外层变量，或页面正在跳转 |
-| 注入测试失败 | 当前是 `chrome://` / 商店页等受保护页面 |
-| 元素 id 报"属于更早的快照或另一个标签页" | 页面变了或切了标签页，重新 `browser_snapshot` |
-| `[frame#N]` 里的元素点了没反应 | 该 frame 是 `sandbox` 且未开 `allow-scripts` |
+**任何工具失败现在都是同一个结构**：一句话原因 + 类型 + 可执行的下一步。模型和用户看后两行就能决策，不用读源码猜。
+
+```
+<原错误文案>
+类型：site
+下一步：换网络出口或登录该站点后重试
+```
+
+`debug_log` 的 error 条目带 `[类型]`，`self_diag` / `debug_export` 末尾会按类型计数（`config 1 · site 3 · network 0 …`）。
+
+<!-- 下表与 lib/errors.js#ERRCAT.kinds() 同源：改错误语义时同步改 lib/errors.js，再更新本表。只改 README 不算改。 -->
+| 类型 | 典型现象 | 下一步 |
+|---|---|---|
+| `config` 缺配置 | 后端地址 / token / API Key 没填，或没开开发者模式 | 在 ⚙ 里填后端地址与 token 后重试 |
+| `site` 站点限制 | 登录墙 / 机器人验证 / 地区限制 / 需要 PO token / 站点改版 / 无字幕轨 / 不可播 | 换网络出口或登录该站点后重试 |
+| `network` 网络 | 超时 / 连不上 / DNS / 连接中断 / 502·503·504 / 429 限流 | 稍后重试；持续失败看 debug_timeline |
+| `permission` 权限 | 未授予权限 / 需要用户手势 / 内置页不可访问 / DevTools 占用 | 关闭该标签页的 DevTools 后重试 |
+| `content` 内容 | 内容真的有但取不到 / 解析失败 / 0 段 / 空响应 / 格式不认识 | 确认该媒体确有字幕/语音后重试 |
+| `unknown` 其它 | 不匹配以上任何一类 | 跑 self_diag 并把输出贴回来 |
 
 ## 隐私与密钥
 

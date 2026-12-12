@@ -202,6 +202,8 @@ requires: [browser_snapshot]
   <script src="lib/session-tools.js"></script>
   <script src="lib/compact.js"></script>
   <script src="lib/video.js"></script>
+  <!-- 失败语义统一（ERRCAT）：必须在 sidepanel.js 的 withDebugLog 之前 -->
+  <script src="lib/errors.js"></script>
   <!-- 调试日志必须在 lib/cdp.js 之前：CDP 的 attach/detach/send 失败采集点依赖 g.DEBUGLOG -->
   <script src="lib/debug-log.js"></script>
   <script src="lib/cdp.js"></script>
