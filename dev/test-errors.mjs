@@ -61,7 +61,7 @@ for (const [name, x] of [['DOUYIN', D], ['VIDEO', V], ['BILIBILI', B], ['RECORDE
  * ════════════════════════════════════════════════════════════════════════════ */
 console.log('\n[1] classify：6 类 × 真实样本（kind / next / message）');
 {
-  // [样本, 期望 kind, 期望 next, 必须保留的关键词]
+  // [样本, 期望 kind, 期望 next（字符串=全等；{ contains } = 宽松包含）, 必须保留的关键词]
   const CASES = [
     // ── config ──
     [D.errorText('backend-unconfigured'), 'config', K.NEXT.config, '未配置抖音助手后端'],
@@ -76,7 +76,8 @@ console.log('\n[1] classify：6 类 × 真实样本（kind / next / message）')
     // ── network ──
     [D.errorText('transcript-network'), 'network', '检查网络与后端地址后重试', '连不上'],
     [V.errorText('transcript-timeout'), 'network', K.NEXT.network, '转写超时'],
-    [D.errorText('ocr-rate'), 'network', '等 60 秒后重试（配额 5 次/小时）', '限流'],
+    // 限流文案不再写死后端配额数字（后端可配），只断言语义关键词
+    [D.errorText('ocr-rate'), 'network', { contains: '配额已满' }, '限流'],
     [B.errorText('transcript-server'), 'network', K.NEXT.network, '后端出错'],
     // ── permission ──
     [R.errorText('capture-permission'), 'permission', '点工具栏图标打开侧栏后重试', '拿不到这个标签页的声音'],
@@ -99,7 +100,12 @@ console.log('\n[1] classify：6 类 × 真实样本（kind / next / message）')
     const c = K.classify(new Error(sample));
     const tag = kind + ' · ' + String(sample).slice(0, 18) + '…';
     ok(tag + ' → kind', c.kind === kind, c.kind);
-    ok(tag + ' → next', c.next === next, c.next);
+    if (next && typeof next === 'object' && typeof next.contains === 'string') {
+      ok(tag + ' → next 含「' + next.contains + '」', c.next.includes(next.contains), c.next);
+      ok(tag + ' → next 不写死数字配额', !/[0-9]+\s*次\/小时/.test(c.next), c.next);
+    } else {
+      ok(tag + ' → next', c.next === next, c.next);
+    }
     // message 不丢：原文案关键词必须还在（宽松 contains，允许后续加后缀）
     ok(tag + ' → message 未丢', c.message.includes(keyword), String(c.message).slice(0, 40));
   }
@@ -122,7 +128,9 @@ console.log('\n[2] 判定优先级（code 覆盖消息 / name / 纯消息 / 空�
   const e1 = new Error('(细节省略)');
   e1.code = 'transcript-rate';
   const c1 = K.classify(e1);
-  eq('err.code 命中 → network', [c1.kind, c1.code, c1.next], ['network', 'transcript-rate', '等 60 秒后重试（配额 5 次/小时）']);
+  eq('err.code 命中 → network', [c1.kind, c1.code], ['network', 'transcript-rate']);
+  ok('err.code=transcript-rate → next 含「配额已满」', c1.next.includes('配额已满'), c1.next);
+  ok('err.code=transcript-rate → next 不写死数字配额', !/[0-9]+\s*次\/小时/.test(c1.next), c1.next);
 
   // name 也能用（AbortError 没有 code）
   const e2 = new Error('The operation was aborted');
