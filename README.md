@@ -188,7 +188,7 @@ docs/                         开发环境说明、交接文档
 | `bili_collection` | B 站合集 / 系列页 → 一个合集 `.md`（目录 + 每条小节 + 未完成）；默认不限量（`limit` 0/省略 = 不限，上限 500）、按 BV 号全局去重（`bili:seen`）、串行间隔 ≥1500ms（默认 2500）、单条失败进「未完成」、可断点续跑（`reset` 只清当前列表进度）；逐字稿 auto、画面 OCR 恒关；只读、不点赞/投币/收藏/关注 |
 | `bili_transcript` | 单视频逐字稿（`[mm:ss]` 分段、不落盘）；**需要先在 ⚙ 配后端 token**，未配 → 零请求零注入 + 中文可归因；一次一个作品；只用播放音频直链 + `Referer`，不上传 cookie、不做本地转写；0 段明说「不代表没有语音」 |
 | `bili_ocr` | 单视频画面文字（抽帧 OCR，`[mm:ss]` 分段）+ 关键截图地址；同后端同 token，`ocrMaxFrames` 默认 40（1–80）、间隔固定 1s；截图是后端 `/assets/` 公开只读地址（只列 URL、不下载）；不做本地 OCR；0 段且 0 截图 = 失败（不冒充「没有内容」） |
-| `bili_batch` | 一条多 P 视频（或 `urls` 多条链接）→ **一份**「B 站多P」`.md`；按 `pStart`/`pEnd` 取页（默认全页、本次上限 500）、按 `BV+cid` 去重、串行间隔 ≥1500ms（默认 2500）、单页失败进「未完成」、断点续跑（`reset` 只清本视频进度）；`?p=N` 单页语义不变；逐字稿 auto、画面 OCR 默认关；只读 |
+| `bili_batch` | 一条多 P 视频（或 `urls` 多条链接）→ **一份**「B 站多P」`.md`；按 `pStart`/`pEnd` 取页（默认全页、本次上限 500）、按 `BV+cid` 去重、串行间隔 ≥1500ms（默认 2500）、单页失败进「未完成」、断点续跑（`reset` 只清本视频进度）；`?p=N` 单页语义不变；逐字稿 auto、画面 OCR 默认关（开启后画面文字与截图都写进同一份 md）；只读 |
 | `youtube_collection` | YouTube 播放列表 → 一个合集 `.md`；默认不限量（`limit` 0/省略 = 不限，上限 500）、按 videoId 全局去重（`youtube:seen`）、串行间隔 ≥1500ms（默认 2500）、字幕优先、无字幕走 ASR（auto）、OCR 恒关、单条失败进「未完成」、可断点续跑；只读、不订阅/点赞/收藏 |
 | `web_search` / `read_url` | REST 搜索 / 抓取（结果含 `authority`、`rerank_score`） |
 | `load_skill` | 取 Skill 正文（渐进式披露） |
@@ -273,7 +273,7 @@ node dev/test-douyin-collection.mjs # 抖音收藏夹/合集批量：链接归�
 node dev/test-douyin-transcript.mjs # 抖音逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与体积 / 图片内嵌与 4MB 预算（219 项）
 node dev/test-douyin-ocr.mjs # 抖音画面 OCR：工具与 schema 契约 / 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done（段+截图绝对地址）/ 固定 180s 超时 / 截图路径白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / 合集 schema 默认关 / token 合规（176 项）
 node dev/test-notes.mjs      # 笔记库：纯函数 / 存储层（内存适配器）/ 宿主自动入库 / note_list·note_get·note_delete（91 项）
-node dev/test-bilibili.mjs   # B 站：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级（含 backup 候选）/ 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / 合集纯函数与宿主集成 / 三新工具（逐字稿·画面文字·多P批量）与多 P 纯函数 / skill 与文档（534 项）
+node dev/test-bilibili.mjs   # B 站：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级（含 backup 候选）/ 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / 合集纯函数与宿主集成 / 三新工具（逐字稿·画面文字·多P批量）与多 P 纯函数 / skill 与文档（545 项）
 node dev/test-recorder.mjs   # 标签页录音：消息协议 / MediaRecorder 分片 / 停止与错误码 / 宿主接线 / 页面内 captureStream 路径（148 项）
 node dev/test-debug-log.mjs  # 本机调试日志：脱敏（token/authorization/cookie/query）/ 环形缓冲 / debug_* 工具与导出（49 项）
 node dev/test-errors.mjs     # 失败语义统一：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / self_diag·debug_export 计数接线（154 项）

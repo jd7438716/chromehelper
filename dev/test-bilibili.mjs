@@ -1678,6 +1678,54 @@ console.log('\n[15] 多 P：页范围纯函数 / BV#cid 去重 / 宿主批量流
     ok('AC4 pStart>pEnd → 报「页范围不合法」', r.ok === false && /页范围不合法/.test(r.msg), r.msg && r.msg.slice(0, 40));
     eq('AC4 页范围反了不白跑注入', env.state.injectCalls.length, 0);
   }
+
+  /* 回归锁（verify F1）：单页结构失败不得熔断整批
+   * 背景：errorText('structure')/('empty') 的文案自带「需要登录 / 被风控」提示词，宽松熔断会把
+   * 一页结构变更误判成登录墙 → 第 1 页失败就整批停。批量改用 strict 信号，这里把两种口径都锁住。 */
+  eq('AC4/F1 宽松熔断（合集口径）：structure 文案仍被当登录（保留既有行为）',
+    B.breakerState(1, B.errorText('structure')).kind, 'login');
+  eq('AC4/F1 strict 熔断（多 P 口径）：structure 文案按连续失败计（不停）',
+    B.breakerState(1, B.errorText('structure'), { strict: true }).stop, false);
+  eq('AC4/F1 strict 熔断：真登录文案仍立即停',
+    B.breakerState(1, B.errorText('login'), { strict: true }).kind, 'login');
+  {
+    const four = [1, 2, 3, 4].map((n) => ({ cid: String(n), page: n, part: 'P' + n }));
+    const env = mkBiliHost({ base: '', token: '', pages: four, failPage: 2 });
+    const r = await runBiliTool(env, 'bili_batch', { url: BV });
+    const touched = env.state.injectCalls.filter((c) => c.name === 'biliInfo').map((c) => c.page);
+    ok('AC4/F1 单页失败不影响后续页（P3/P4 仍被处理）',
+      r.ok === true && touched.indexOf(3) >= 0 && touched.indexOf(4) >= 0, JSON.stringify(touched));
+    ok('AC4/F1 md 含 P3/P4，未完成只 1 条', r.ok === true
+      && env.state.notes[0].text.indexOf('## P3') >= 0 && env.state.notes[0].text.indexOf('## P4') >= 0
+      && /未完成 1/.test(r.out), r.out && r.out.split('\n')[1]);
+  }
+
+  /* 回归锁（verify F3）：真熔断后，批次内没跑的页必须计入「未尝试」（不能静默截断） */
+  {
+    const four = [1, 2, 3, 4].map((n) => ({ cid: String(n), page: n, part: 'P' + n }));
+    const env = mkBiliHost({ base: '', token: '', pages: four, failPage: 2, failReason: B.errorText('login') });
+    const r = await runBiliTool(env, 'bili_batch', { url: BV });
+    const touched = env.state.injectCalls.filter((c) => c.name === 'biliInfo').map((c) => c.page);
+    ok('AC4/F3 真登录 → 停在第 2 页', r.ok === true && touched.indexOf(4) < 0, JSON.stringify(touched));
+    ok('AC4/F3 摘要「未尝试 2」= 熔断后剩余页', /未尝试 2/.test(r.out), r.out && r.out.split('\n')[1]);
+    ok('AC4/F3 md 写「后续 2 页未尝试」', env.state.notes[0].text.indexOf('后续 2 页未尝试') >= 0);
+  }
+
+  /* 回归锁（verify F2）：batch 开了 ocr 就必须把画面文字 / 截图落进同一份 md（成本已付，结果不许丢） */
+  {
+    const env = mkBiliHost({
+      fetchImpl: (u) => (u.endsWith('/v1/ocr')
+        ? jsonResp(202, { jobId: 'o9' })
+        : jsonResp(200, { status: 'done', ocr_segments: [{ start: 0, end: 2, text: '幻灯片文字X' }], screenshots: [{ t: 1, url: '/assets/o9/0.jpg' }] })),
+    });
+    const r = await runBiliTool(env, 'bili_batch', { url: BV, limit: 1, transcript: false, ocr: true });
+    const md = (env.state.notes[0] || {}).text || '';
+    eq('AC4/F2 ocr:true → 本次 1 页只发 1 次 /v1/ocr',
+      env.state.fetchCalls.filter((c) => c.u.endsWith('/v1/ocr')).length, 1);
+    ok('AC4/F2 md 含画面文字段', r.ok === true && md.indexOf('幻灯片文字X') >= 0, md.slice(0, 80));
+    ok('AC4/F2 md 含截图地址与计数行',
+      md.indexOf('/assets/o9/0.jpg') >= 0 && md.indexOf('画面文字：1 段 · 截图 1 张') >= 0);
+  }
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
