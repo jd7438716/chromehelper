@@ -278,6 +278,17 @@ console.log('\n[7] 客户端矩阵：顺序 / 源码字段 / 跳下一个 / 全�
     eq('tried 记录音频条数', r.tried[1].audio, 1);
   }
 
+  // 7.2b UNPLAYABLE（真机 tv_samsung 的真实形态）同样算「不可用」→ 继续往下跳
+  {
+    const unplayableJson = { playabilityStatus: { status: 'UNPLAYABLE', reason: 'The page needs to be reloaded.' } };
+    const env = loadPage({ byName: { VISIONOS: unplayableJson, TVHTML5: unplayableJson } });
+    const r = await env.media(VID);
+    eq('UNPLAYABLE 也自动跳下一个（tv_samsung 真机 reason）', clients(env.calls), ['VISIONOS', 'TVHTML5', 'ANDROID']);
+    eq('UNPLAYABLE 的归因原样记录', r.tried.slice(0, 2).map((t) => [t.client, t.playability, t.audio]),
+      [['VISIONOS', 'UNPLAYABLE', 0], ['TVHTML5', 'UNPLAYABLE', 0]]);
+    eq('最终采用 ANDROID', r.source, 'innertube:ANDROID');
+  }
+
   // 7.3 visionos / tv_samsung 都 LOGIN_REQUIRED → 再跳 ANDROID（顺序不能乱）
   {
     const env = loadPage({ byName: { VISIONOS: loginJson, TVHTML5: loginJson } });
