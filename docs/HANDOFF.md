@@ -572,6 +572,28 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 - 只显式 `git add <本次文件>`；提交前 `git status --short` 复核暂存区，提交后 `git log -1 --stat` 复核提交内容。
 - 目标文件已被其它会话改动时，先读 diff 再动；不确定就停下来，不要覆盖别人的改动。
 - 不 force push。
+- **同文件共有、但只想提交自己那几行**（2026-12-12 实测可行）：
+  1. `git diff -- <file> > /tmp/f.patch`，按 `@@` 切 hunk，只保留增删行全部属于本次的 hunk（连同文件头拼回去）；
+  2. `git apply --cached --recount /tmp/ours.patch` —— **只写索引，工作树一个字节都不动**；
+  3. 提交前后对目标文件 `md5sum -c` 自证工作树未变；`git diff --cached -U0` 逐行确认归属；
+  4. 提交后 `git diff -- <file>` 应仍能看到别人的全部 hunk（看不到就是误提交了）。
+- **为什么不能整文件 add（实测）**：并发会话可能 `reset --hard` 到 `origin/main` 后把在制改动连带重提；整文件 add 会把别人的半成品卷进你的提交，`git log` 里会看到「你的改动散落在两个 commit」。
+- 过滤 hunk 时按**语义**而不是按关键字粗筛：用「hunk 内出现 X」筛会把上下文行含 X 的他人 hunk 一起带上；用「`+` 行含 X」或「增删行全是注释」才准。
+
+---
+
+### 4.10 DAG 产物 `lite/<slug>/standards.md` 要 re-point 到台账真实 id
+
+- `standards-lint` 的 `status` 闭集是 `待落实 / 已落实 / UNVERIFIED`；`已落实` **强制**要求 `landed` 指向的文件里存在 `std: <id> | <名称>` 标注，且名称要字面包含条目 `name`。
+- 所以**不要给单次运行自造 `STD-17x` 之类的新 id**。台账 `butler/project/standards.md` 里已有同义条目，直接 re-point：OWASP Top10→`STD-006`、PIPL→`STD-007`、MV3→`STD-001`、RFC 6750→`STD-058`、CommonMark/GFM→`STD-011`、RFC 2119→`STD-004`、测试即契约→`STD-092`、只锁目标行→`STD-014`、既有约定/分层→`STD-013`、SemVer→`STD-009`、RFC 3339→`STD-040`。
+- **绝不为了变绿补假标注**：找不到「台账有 + 代码有 `std:` 标注」的对应项，就说明这条不成立——合并进最相近条目并写明理由，别硬凑。
+- `LEDGER_MISSING` 只是软告警（`ok` 仍为 true）：它来自 `name`/`version` 与台账行文本不逐字相同；清它要么改台账、要么改代码标注，不值得为它牺牲名称准确性。
+
+### 4.11 `dev-lite` 的 plan 节点可能零进度挂死
+
+- 实测一例：`run_mxkappme_ui5f8r` 的 plan 节点跑 1749 秒，`lite/<slug>/` 始终没创建；租约心跳正常（`renewals=6636`）但 `lastProgressAt == startedAt`（零进度事件），只能 `butler_bg_cancel`。
+- 缓解：brief 里写**计划阶段时间盒**（如 5 分钟）+ 限定「只读哪几个文件 / 不跑全量测试」。同一任务收窄后 plan 从 1749s 降到 140s。
+- 判死线：10 分钟仍无 `lite/<slug>/spec.md` → 直接取消重派，别等。
 
 ---
 
@@ -701,6 +723,8 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 4. **全局快捷键**：`manifest` 没有 `commands` 字段，现在只能点工具栏图标开侧栏。
 5. **E2E 只抓未捕获异常，不抓 `console.error`**：有些失败只打到 console.error，看不见。
 6. **16px 图标偏糊**：32/48/128 已可接受；16px 可以单独画一版 3 叶简化图（按尺寸分别出图，不影响大图）。
+7. **B 站多 P 批量真机手测**：`bili_batch` 已有 547 项单测覆盖，但 6 页以上的真实视频（单页失败、断点续跑、`ocr:true` 落盘）还没在真站点跑过；
+   另 **B 站登录态字幕（`player/v2` 需 wbi 签名）**未做，仍统一走后端 ASR；番剧 `/bangumi/`、课程 `/cheese/` 不支持。
 
 ### 候选（还没排期，想到就记这里）
 
