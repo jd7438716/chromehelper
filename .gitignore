@@ -23,3 +23,10 @@ dev/local.*
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# agent 运行时与管线产物（不是扩展代码，不入库）
+# butler/  = agent 运行时（任务板 / 日志 / 运行快照，每个会话都在写）
+# lite/    = 管线产物（brief / spec / tasks / 证据日志，属于某次执行的中间件）
+# 两者都不进 dist/、不被产品代码引用；不忽略会让 git status 常年有 300+ 条噪声。
+butler/
+lite/
