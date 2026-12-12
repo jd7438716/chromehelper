@@ -1710,8 +1710,12 @@ console.log('\n[15] 多 P：页范围纯函数 / BV#cid 去重 / 宿主批量流
     ok('AC4/F3 摘要「未尝试 2」= 熔断后剩余页', /未尝试 2/.test(r.out), r.out && r.out.split('\n')[1]);
     ok('AC4/F3 md 写「后续 2 页未尝试」', env.state.notes[0].text.indexOf('后续 2 页未尝试') >= 0);
     // std: STD-004 | RFC 2119/8174 | 真熔断（登录）仍写对应原因，不被 limit 默认串顶替
+    // std: STD-014 | 项目测试口径 | 只锁「未尝试」那一行：失败清单同样含「需要登录」，查整篇 md 锁不住
     ok('AC2/F3 真熔断未尝试行仍写原因（需要登录）',
-      env.state.notes[0].text.indexOf('需要登录') >= 0);
+      (() => {
+        const line = (env.state.notes[0].text.split('\n').find((l) => l.indexOf('页未尝试') >= 0)) || '';
+        return line.indexOf('需要登录') >= 0 && line.indexOf('本次 limit 外，留待下次') < 0;
+      })());
   }
 
   /* 回归锁（AC2）：只因 limit 到顶而没跑的页不得写「已停止」，改写 limit 语义（留待下次） */
