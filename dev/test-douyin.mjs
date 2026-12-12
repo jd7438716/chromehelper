@@ -751,5 +751,210 @@ console.log('\n[16] 图片内嵌纯函数：MIME 白名单 / base64 / data URI /
   ok('无图无封面：文案不变', mNone.includes('（页面未提供图片）'));
 }
 
+console.log('\n[17] 复用旧笔记纯函数：逐字稿段数 / 完整度 / 合集分节切片（B1）');
+{
+  // 一份「完整」的单条笔记：frontmatter + 逐字稿 3 段 + 画面文字 2 段
+  const fullNote = [
+    '---',
+    'title: "完整笔记"',
+    'type: "video"',
+    'aweme_id: "' + ID + '"',
+    '---',
+    '',
+    '# 完整笔记',
+    '',
+    '## 文案',
+    '',
+    '正文',
+    '',
+    '## 逐字稿',
+    '',
+    '[00:00] 第一句',
+    '[00:12] 第二句',
+    '[01:05] 第三句',
+    '',
+    '## 画面文字',
+    '',
+    '[00:03] 画面一',
+    '[00:09] 画面二',
+    '',
+    '## 截图',
+    '',
+    '（没有截图）',
+    '',
+  ].join('\n');
+  eq('transcriptSegments 只数 ## 逐字稿 小节', D.transcriptSegments(fullNote), 3);
+  const cFull = D.noteCompleteness(fullNote);
+  eq('noteCompleteness 完整 → ok', cFull.ok, true);
+  eq('noteCompleteness 完整 → segments / ocr / type',
+    [cFull.segments, cFull.ocr, cFull.type], [3, 2, 'video']);
+  eq('noteCompleteness 完整 → reason 空', cFull.reason, '');
+
+  // 有画面文字、无逐字稿 → 不完整（reason=no-transcript），且 OCR 的 [mm:ss] 不计进逐字稿
+  const ocrOnly = [
+    '---', 'title: "只有画面"', 'type: "video"', '---', '',
+    '# 只有画面', '', '## 文案', '', '正文', '',
+    '## 画面文字', '', '[00:01] 画面一', '[00:02] 画面二', '[00:03] 画面三', '',
+  ].join('\n');
+  eq('transcriptSegments 跳过 ## 画面文字 小节', D.transcriptSegments(ocrOnly), 0);
+  const cOcr = D.noteCompleteness(ocrOnly);
+  eq('有画面无逐字稿 → ok:false', cOcr.ok, false);
+  eq('有画面无逐字稿 → reason=no-transcript', cOcr.reason, 'no-transcript');
+  eq('有画面无逐字稿 → ocr 仍计数', cOcr.ocr, 3);
+
+  // 空 md → empty；纯文案（两者都 0）→ no-video-text
+  eq('空 md → reason=empty', D.noteCompleteness('').reason, 'empty');
+  eq('只有空白 → reason=empty', D.noteCompleteness('   \n\n').reason, 'empty');
+  const noText = ['---', 'title: "只有文案"', 'type: "video"', '---', '', '# 只有文案', '', '## 文案', '', '正文', ''].join('\n');
+  eq('逐字稿与画面都 0 → reason=no-video-text', D.noteCompleteness(noText).reason, 'no-video-text');
+  eq('逐字稿与画面都 0 → segments 0', D.noteCompleteness(noText).segments, 0);
+
+  // 图文作品：没有逐字稿概念 → 直接完整
+  const imageNote = ['---', 'title: "图文"', 'type: "image"', '---', '', '# 图文', '', '## 文案', '', '正文', ''].join('\n');
+  const cImg = D.noteCompleteness(imageNote);
+  eq('type=image → ok:true（无逐字稿概念）', cImg.ok, true);
+  eq('type=image → segments 0 但 type=image', [cImg.segments, cImg.type], [0, 'image']);
+
+  // 没有 ## 逐字稿 小节时退化为全文计数（旧格式 / 手工笔记）
+  const noSection = ['# 手工笔记', '', '[00:05] 一句话', '[00:30] 另一句', ''].join('\n');
+  eq('无逐字稿小节 → 全文计数', D.transcriptSegments(noSection), 2);
+  ok('无逐字稿小节的全文计数同样判完整', D.noteCompleteness(noSection).ok === true);
+
+  // 合集里的单条小节：标题被降一级成 ### 逐字稿，仍要继续数得到
+  const demoted = ['### 逐字稿', '', '[00:01] 甲', '[00:02] 乙', '', '### 画面文字', '', '[00:03] 画面'].join('\n');
+  eq('### 逐字稿（降级）仍能数出 2 段', D.transcriptSegments(demoted), 2);
+
+  // ── sliceBatchSection：合集分节命中 / 未命中 ──────────────────────────────
+  const batch = [
+    '# 抖音系列笔记',
+    '',
+    '## 目录',
+    '',
+    '1. 甲（#甲）',
+    '',
+    '## 1. 甲',
+    '',
+    `来源：https://www.douyin.com/video/${ID}`,
+    '作者：作者甲',
+    '',
+    '### 逐字稿',
+    '',
+    '[00:01] 甲的逐字稿',
+    '',
+    '## 2. 乙',
+    '',
+    `来源：https://www.douyin.com/video/${ID2}`,
+    '作者：作者乙',
+    '',
+    '### 文案',
+    '',
+    '乙的文案',
+    '',
+  ].join('\n');
+  const sec1 = D.sliceBatchSection(batch, ID);
+  ok('sliceBatchSection：按 来源 里的作品 id 命中第 1 节', sec1.indexOf('## 1. 甲') === 0, JSON.stringify(sec1.slice(0, 12)));
+  ok('sliceBatchSection：第 1 节含该条逐字稿', sec1.indexOf('[00:01] 甲的逐字稿') >= 0);
+  ok('sliceBatchSection：切到下一个 ## 为止（不含第 2 节）', sec1.indexOf('## 2. 乙') < 0 && sec1.indexOf('乙的文案') < 0);
+  const sec2 = D.sliceBatchSection(batch, ID2);
+  ok('sliceBatchSection：命中第 2 节', sec2.indexOf('## 2. 乙') === 0 && sec2.indexOf('乙的文案') >= 0);
+  eq('sliceBatchSection：作品不在合集里 → 空串', D.sliceBatchSection(batch, '7300000000000000009'), '');
+  eq('sliceBatchSection：空 id / 空 md → 空串', [D.sliceBatchSection(batch, ''), D.sliceBatchSection('', ID)], ['', '']);
+
+  // aweme_id 行也能命中（有些合集小节只留 frontmatter 字段）
+  const byIdField = ['## 1. 丙', '', `aweme_id: "${ID}"`, '', '### 逐字稿', '', '[00:07] 丙'].join('\n');
+  ok('sliceBatchSection：aweme_id: "<id>" 也命中', D.sliceBatchSection(byIdField, ID).indexOf('## 1. 丙') === 0);
+  ok('分节直接判完整（有逐字稿）', D.noteCompleteness(D.sliceBatchSection(batch, ID)).ok === true);
+  ok('分节判不完整（只有文案）', D.noteCompleteness(D.sliceBatchSection(batch, ID2)).ok === false);
+}
+
+console.log('\n[18] 完成度写进产物本身：buildNote transcript_segments / buildBatchNote 三计数 + 正文完成度行（A4）');
+{
+  // 为什么要它：完成度此前只在工具返回文本里，模型嘴上仍可能说错；文件本身必须自证。
+  // std: STD-053 | 项目测试口径（测试即契约，只追加断言）| 整组新增，既有断言一条未改
+  // std: STD-004 | RFC 2119/8174 | 没有逐字稿写 0（不省略键）；缺逐字稿 ≠ 视频没有内容
+  const info = D.normalizeInfo({ aweme_id: ID, desc: '完成度写进文件' });
+  const baseOpts = { url: `https://www.douyin.com/video/${ID}`, fetchedAt: '2026-12-11' };
+
+  // ── buildNote：transcript_segments 0 与 N 两种 ──────────────────────────────
+  const segs = [{ start: 1, text: '甲' }, { start: 3, text: '乙' }, { start: 5, text: '丙' }];
+  const mdOk = D.buildNote(info, [], Object.assign({}, baseOpts, {
+    transcript: { requested: true, ok: true, unconfigured: false, language: 'zh', segments: segs, reason: '' },
+  }));
+  ok('成功：frontmatter 有 transcript_segments: 3', /^transcript_segments: 3$/m.test(mdOk));
+  const okLines = mdOk.split('\n');
+  eq('成功：transcript_segments 紧跟在 transcript_language 之后',
+    [okLines[okLines.indexOf('transcript_language: "zh"') + 1]], ['transcript_segments: 3']);
+
+  const mdZero = D.buildNote(info, [], Object.assign({}, baseOpts, {
+    transcript: { requested: true, ok: false, unconfigured: false, language: '', segments: [], reason: '超时' },
+  }));
+  ok('0 段：写 transcript_segments: 0（不省略键）', /^transcript_segments: 0$/m.test(mdZero));
+  const zLines = mdZero.split('\n');
+  eq('0 段：仍在 transcript_language 之后',
+    [zLines[zLines.indexOf('transcript_language: ""') + 1]], ['transcript_segments: 0']);
+
+  // 宿主显式喂数优先（douyin_note 传 tr.segments.length）
+  const mdHost = D.buildNote(info, [], Object.assign({}, baseOpts, {
+    transcript: { requested: true, ok: true, unconfigured: false, language: 'zh', segments: segs, reason: '' },
+    transcriptSegments: 7,
+  }));
+  ok('宿主显式传入优先：transcript_segments: 7', /^transcript_segments: 7$/m.test(mdHost));
+
+  // 未请求逐字稿：既有输出逐字节不变（没有 transcript_language，也就没有 transcript_segments）
+  const mdOff = D.buildNote(info, [], baseOpts);
+  ok('未请求逐字稿：不出现 transcript_segments 键', !mdOff.includes('transcript_segments'));
+
+  // 既有 frontmatter 行序未被破坏（type → cover → image_count 一段原样保留）
+  const fm = /^---\n([\s\S]*?)\n---\n/.exec(mdOk)[1].split('\n');
+  const idx = (k) => fm.findIndex((l) => l.startsWith(k + ':'));
+  ok('既有行序：title 在 author 之前', idx('title') >= 0 && idx('title') < idx('author'));
+  ok('既有行序：cover 紧跟 type / image_count 紧跟 cover',
+    idx('type') < idx('cover') && idx('cover') + 1 === idx('image_count'));
+  ok('既有行序：transcript < transcript_language < transcript_segments',
+    idx('transcript') < idx('transcript_language') && idx('transcript_language') + 1 === idx('transcript_segments'));
+
+  // ── buildBatchNote：三字段 + 正文完成度行 ──────────────────────────────────
+  const part = (id, title) => ['---', `title: "${title}"`, '---', '', `# ${title}`, '', '## 文案', '', `正文 ${id}`, ''].join('\n');
+  const parts = [
+    { id: ID, url: `https://www.douyin.com/video/${ID}`, title: '完整条', author: '甲', md: part(ID, '完整条') },
+    { id: ID2, url: `https://www.douyin.com/video/${ID2}`, title: '缺条', author: '乙', md: part(ID2, '缺条') },
+  ];
+  const bmd = D.buildBatchNote(parts, {
+    generatedAt: '2026-12-12T00:00:00.000Z',
+    failed: [], ocr: true, transcript: true, skipped: 0,
+    completeCount: 1, missingTranscriptCount: 1, imageItemCount: 2,
+  });
+  ok('合集：complete_count: 1', /^complete_count: 1$/m.test(bmd));
+  ok('合集：missing_transcript_count: 1', /^missing_transcript_count: 1$/m.test(bmd));
+  ok('合集：image_item_count: 2', /^image_item_count: 2$/m.test(bmd));
+  const bfm = /^---\n([\s\S]*?)\n---\n/.exec(bmd)[1].split('\n');
+  eq('合集：三字段插在 transcript 之后、--- 之前（其它行序不变）',
+    bfm.slice(bfm.indexOf('transcript: true') + 1),
+    ['complete_count: 1', 'missing_transcript_count: 1', 'image_item_count: 2']);
+  ok('合集：source: douyin-batch 仍在 transcript 之前', bfm.indexOf('source: douyin-batch') < bfm.indexOf('transcript: true'));
+
+  // 正文完成度行：H1 之下、## 目录 之上（且带「≠ 视频没有内容」的口径说明）
+  const blines = bmd.split('\n');
+  const h1 = blines.findIndex((l) => l.startsWith('# '));
+  const toc = blines.findIndex((l) => l === '## 目录');
+  const done = blines.findIndex((l) => l.startsWith('> 完成度：'));
+  ok('合集：完成度行在 H1 之下、目录之上', h1 >= 0 && toc > h1 && done > h1 && done < toc, `h1=${h1} done=${done} toc=${toc}`);
+  ok('合集：完成度行写三计数且说明缺逐字稿口径',
+    blines[done] === '> 完成度：完整 1 / 缺逐字稿 1 / 图文 2（缺逐字稿 = 本机没取到，≠ 视频没有内容）', blines[done]);
+
+  // meta 未提供：三计数都写 0（不 throw），正文同为 0 / 0 / 0
+  const plain = D.buildBatchNote(parts, null);
+  eq('合集：meta 缺省 → 三计数全 0',
+    ['complete_count', 'missing_transcript_count', 'image_item_count'].map((k) => (new RegExp('^' + k + ': (\\d+)$', 'm').exec(plain) || [])[1]),
+    ['0', '0', '0']);
+  ok('合集：meta 缺省 → 正文完成度行也是 0/0/0', plain.includes('> 完成度：完整 0 / 缺逐字稿 0 / 图文 0（缺逐字稿 = 本机没取到，≠ 视频没有内容）'));
+
+  // 脏计数：负数 / 小数 / 非数字 → 兜成非负整数（不 throw）
+  const dirtyCounts = D.buildBatchNote(parts, { completeCount: -3, missingTranscriptCount: 'x', imageItemCount: 2.9 });
+  eq('合集：脏计数兜底为 0 / 0 / 2',
+    ['complete_count', 'missing_transcript_count', 'image_item_count'].map((k) => (new RegExp('^' + k + ': (\\d+)$', 'm').exec(dirtyCounts) || [])[1]),
+    ['0', '0', '2']);
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

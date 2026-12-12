@@ -52,7 +52,7 @@ const resp = (status, body) => ({
  * - executeScript 按注入函数名路由（douyinInfo / douyinComments / douyinPlayAddr）
  */
 function loadHost(cfg = {}) {
-  const state = { fetchCalls: [], injectCalls: [], sleeps: [], notes: [], logs: [], tabsRemoved: [] };
+  const state = { fetchCalls: [], injectCalls: [], sleeps: [], notes: [], logs: [], tabsRemoved: [], storageSets: [] };
   const clock = cfg.clock || { t: 0 };
   const tab = { id: 7, status: 'complete', url: 'https://www.douyin.com/video/' + ID };
   const tabsStub = cfg.tabs || {
@@ -84,7 +84,13 @@ function loadHost(cfg = {}) {
         return [{ result: injectStub(req) }];
       },
     },
-    storage: { local: { get: async () => ({}), set: async () => {} } },
+    storage: {
+      local: {
+        get: async () => ({}),
+        // 只多记一笔（进度写入可见性），既有用例只读不写，行为不变
+        set: async (v) => { state.storageSets.push(v); },
+      },
+    },
   };
   const s = {
     console, URL, setTimeout, clearTimeout, AbortController,
@@ -100,6 +106,9 @@ function loadHost(cfg = {}) {
   };
   s.globalThis = s;
   vm.createContext(s);
+  // 可选：把笔记库桩挂到沙箱（B2 复用旧笔记要用 g.NOTES_STORE）；不传 = 既有行为（没有笔记库）
+  // std: STD-053 | 项目测试口径（测试即契约，只追加）| 新增可选注入，既有用例一条断言都不改
+  if (cfg.notesStore) s.NOTES_STORE = cfg.notesStore;
   // 录音兜底链路复用 ytUploadAudio / ytPollTranscribeJob（lib/host-chrome.js 里的上传+轮询），
   // 它们依赖 lib/video.js 的纯函数层 → 只有显式 withVideo 的组才加载真文件（会在该 env 里注册 youtube_* 工具，
   // 工具数断言在别组，不受影响；用真代码而不是桩，避免测桩）。
@@ -1035,6 +1044,414 @@ console.log('[15] 详情接口兜底（detail-api）+ record 三态（录音兜�
     String(rB2.out).split('\n').slice(2, 3).join(''));
   eq('15.6 批量不录音（零 recordStart 注入）',
     envB2.state.injectCalls.filter((c) => c.name === 'recordStart').length, 0);
+}
+
+/* ── [16] 复用旧笔记：plan 只读清单 / auto 复用 / reuse:false 重取 / 不完整不复用 / 完成度（B3 / B4）
+ * 背景：11 条链接重跑时不该整批重新取数 + 重新转写；有**完整**旧笔记（逐字稿段数 > 0）就直接用。
+ * 全部桩：笔记库用内存 Map，注入/ fetch 计数验证「零取数、零转写」。
+ * std: STD-053 | 项目测试口径（测试即契约，只追加断言）| 整组新增，既有断言一条未改
+ * std: STD-007 | PIPL 2021 最小必要 | 复用只读本机笔记库，不联网、不上传
+ */
+console.log('[16] 复用旧笔记：plan:true 只读 / auto 复用 / reuse:false 重取 / 不完整不复用 / 完成度行');
+{
+  const ID2 = '7300000000000000002';
+  /** 内存笔记库桩：get 按 id 命中，list 返回全部（createdAt 降序） */
+  const makeNotesStore = (rows) => {
+    const all = (Array.isArray(rows) ? rows : []).slice();
+    return {
+      get: async (id) => all.find((e) => e && String(e.id) === String(id).trim()) || null,
+      list: async () => all.slice(),
+      put: async () => true,
+      remove: async () => true,
+      clear: async () => true,
+    };
+  };
+  // 完整旧笔记：type=video + 逐字稿 2 段（createdAt=2026-12-11T13:12Z → 东八区 21:12）
+  const SAVED_AT = Date.parse('2026-12-11T13:12:00.000Z');
+  const NOTE_FULL = [
+    '---',
+    'title: "旧笔记标题"',
+    'type: "video"',
+    `aweme_id: "${ID}"`,
+    '---',
+    '',
+    '# 旧笔记标题',
+    '',
+    '> 作者：旧作者 · 类型：视频',
+    '',
+    '## 文案',
+    '',
+    '旧文案',
+    '',
+    '## 逐字稿',
+    '',
+    '[00:00] 甲的旧逐字稿',
+    '[00:10] 第二句',
+    '',
+  ].join('\n');
+  // 不完整旧笔记：有文案、没有逐字稿（不能复用）
+  const NOTE_MATERIAL = [
+    '---',
+    'title: "只有素材"',
+    'type: "video"',
+    `aweme_id: "${ID}"`,
+    '---',
+    '',
+    '# 只有素材',
+    '',
+    '## 文案',
+    '',
+    '素材正文',
+    '',
+  ].join('\n');
+  const noteRow = (content) => ({ id: ID, content, createdAt: SAVED_AT, title: '旧笔记', type: 'video' });
+
+  // 注入桩：aweme_id 跟随入参（多作品批量时不会身份不符）
+  const injectFor = (failPlay) => (req) => {
+    const n = req.func && req.func.name;
+    if (n === 'douyinInfo') {
+      const id = (req.args && req.args[0]) || ID;
+      return {
+        ok: true,
+        source: 'pathname',
+        raw: { aweme_id: id, desc: '文案 ' + id, author: { nickname: '作者' }, statistics: {}, images: [], create_time: '', music: { title: '' } },
+        pageIdentity: { awemeId: id, source: 'pathname' },
+      };
+    }
+    if (n === 'douyinComments') return { ok: true, comments: [], atBottom: true, hasArea: false, modal: false, login: false };
+    if (failPlay) return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+    return { ok: true, playAddr: PLAY, source: 'dom', host: 'v3-web.douyinvod.com', debug: { probed: [] } };
+  };
+
+  /* 16.1 plan:true → 只读清单：零取数、零转写、零落盘、零进度写入 */
+  {
+    const env = loadHost({
+      notesStore: makeNotesStore([noteRow(NOTE_FULL)]),
+      inject: injectFor(false),
+    });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID, ID2], plan: true, reset: true });
+    ok('16.1 plan 不抛错', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    const out = String(r.out || '');
+    eq('16.1 plan 零注入（不取数）', env.state.injectCalls.length, 0);
+    eq('16.1 plan 零 fetch（不转写）', env.state.fetchCalls.length, 0);
+    eq('16.1 plan 零落盘', env.state.notes.length, 0);
+    eq('16.1 plan 零进度写入（reset:true 也不删不写）', env.state.storageSets.length, 0);
+    ok('16.1 首行「计划：共 2 条（只读，未取数）」', out.split('\n')[0] === '计划：共 2 条（只读，未取数）', out.split('\n')[0]);
+    ok('16.1 可复用行带段数 / 时间 / 来源',
+      out.indexOf(`- 1. <可复用：逐字稿 2 段 · 旧笔记 2026-12-11 21:12 · 来源=笔记> https://www.douyin.com/video/${ID}`) >= 0,
+      out.split('\n')[1]);
+    ok('16.1 无旧笔记 → 需重取', out.indexOf(`- 2. <无旧笔记 → 需重取> https://www.douyin.com/video/${ID2}`) >= 0, out.split('\n')[2]);
+    ok('16.1 尾部给下一步（reuse:false）', out.indexOf('直接重跑（默认复用完整的）；全部重取传 reuse:false。') >= 0);
+    ok('16.1 提示当前 reuse 设定', out.indexOf('当前 reuse 设定：auto') >= 0);
+  }
+
+  /* 16.2 有完整旧笔记 + 未传 reuse → 直接复用：该条零播放地址注入、零转写 */
+  {
+    const env = loadHost({
+      notesStore: makeNotesStore([noteRow(NOTE_FULL)]),
+      inject: injectFor(false),
+      fetchImpl: (u) => {
+        if (u.endsWith('/v1/transcribe')) return resp(202, { jobId: 'jx' });
+        return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 2, text: '不该发生' }] });
+      },
+    });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID], ocr: false });
+    ok('16.2 复用成功不抛错', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    eq('16.2 零 douyinPlayAddr 注入（不取播放地址）',
+      env.state.injectCalls.filter((c) => c.name === 'douyinPlayAddr').length, 0);
+    eq('16.2 零 fetch（不转写、不请求后端）', env.state.fetchCalls.length, 0);
+    const out = String(r.out || '');
+    ok('16.2 摘要写「复用旧笔记 1 条」', out.indexOf('复用旧笔记 1 条') >= 0, out.split('\n')[2]);
+    ok('16.2 每条行尾带（复用）', /· 画面 0 段（复用）/.test(out), out.split('\n')[3]);
+    ok('16.2 摘要含完成度行，复用计入完整', /完成度：完整 1 · 缺逐字稿 0 · 图文 0 · 失败 0/.test(out), out.split('\n')[1]);
+    ok('16.2 断点提示前有复用说明', out.indexOf('复用说明：这 1 条直接用了本机已有笔记（逐字稿段数 > 0）；要全部重取传 reuse:false。') >= 0);
+    ok('16.2 复用说明在断点提示之前',
+      out.indexOf('复用说明：') < out.indexOf('（断点：再跑一次会跳过已完成'));
+    const md = (env.state.notes[0] && env.state.notes[0].text) || '';
+    ok('16.2 合集里带复用横幅（东八区时间）', md.indexOf('> 复用：本机旧笔记（2026-12-11 21:12 保存，本次未重新取数；要重取传 reuse:false）') >= 0,
+      md.split('\n').filter((l) => l.indexOf('复用：') >= 0).join(' | '));
+    ok('16.2 复用条目正文保留旧逐字稿', md.indexOf('[00:00] 甲的旧逐字稿') >= 0);
+    ok('16.2 复用条目标题 / 作者从旧笔记取', md.indexOf('## 1. 旧笔记标题') >= 0 && md.indexOf('作者：旧作者') >= 0);
+    ok('16.2 frontmatter transcript 如实写 true（文档里确有逐字稿）', /^transcript: true$/m.test(md));
+  }
+
+  /* 16.3 reuse:false → 照常取数（不复用） */
+  {
+    const env = loadHost({
+      notesStore: makeNotesStore([noteRow(NOTE_FULL)]),
+      inject: injectFor(false),
+      fetchImpl: (u) => {
+        if (u.endsWith('/v1/transcribe')) return resp(202, { jobId: 'jr' });
+        return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 2, text: '重取一句' }] });
+      },
+    });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID], ocr: false, reuse: false });
+    ok('16.3 reuse:false 不抛错', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    ok('16.3 照常注入取数（douyinInfo + douyinPlayAddr）',
+      env.state.injectCalls.some((c) => c.name === 'douyinInfo') && env.state.injectCalls.some((c) => c.name === 'douyinPlayAddr'),
+      JSON.stringify(env.state.injectCalls.map((c) => c.name)));
+    ok('16.3 照常转写（POST /v1/transcribe）', env.state.fetchCalls.some((c) => c.u === BASE + '/v1/transcribe'));
+    const out = String(r.out || '');
+    ok('16.3 不复用：无（复用）/ 无复用说明', out.indexOf('（复用）') < 0 && out.indexOf('复用说明') < 0);
+    ok('16.3 摘要仍带完成度行且完整 1', /完成度：完整 1 · 缺逐字稿 0 · 图文 0 · 失败 0/.test(out), out.split('\n')[1]);
+  }
+
+  /* 16.4 旧笔记不完整 → 不复用、照常取数；0 段原因里带「旧笔记也不完整」 */
+  {
+    const env = loadHost({
+      notesStore: makeNotesStore([noteRow(NOTE_MATERIAL)]),
+      inject: injectFor(true), // 播放地址失败 → 逐字稿 0 段
+    });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID], ocr: false });
+    ok('16.4 不完整旧笔记不抛错', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    ok('16.4 照常取数（注入过 douyinInfo）', env.state.injectCalls.some((c) => c.name === 'douyinInfo'));
+    const out = String(r.out || '');
+    ok('16.4 摘要无（复用）/ 无复用说明', out.indexOf('（复用）') < 0 && out.indexOf('复用说明') < 0);
+    ok('16.4 0 段原因里写「旧笔记也不完整」（no-video-text → 逐字稿与画面文字都没有）',
+      out.indexOf('旧笔记也不完整：逐字稿与画面文字都没有') >= 0, out.split('\n').slice(3, 4).join(''));
+    ok('16.4 完成度行：缺逐字稿 1 · 失败 0', /完成度：完整 0 · 缺逐字稿 1 · 图文 0 · 失败 0/.test(out), out.split('\n')[1]);
+    const md = (env.state.notes[0] && env.state.notes[0].text) || '';
+    ok('16.4 合集里没有复用横幅', md.indexOf('> 复用：本机旧笔记') < 0);
+  }
+
+  /* 16.5 plan 与不完整旧笔记：报「旧笔记不完整 → 需重取」+ 原因 */
+  {
+    const env = loadHost({ notesStore: makeNotesStore([noteRow(NOTE_MATERIAL)]) });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID], plan: true });
+    const out = String(r.out || '');
+    ok('16.5 plan 报不完整 + 需重取', out.indexOf('旧笔记不完整（逐字稿 0 段：逐字稿与画面文字都没有）→ 需重取') >= 0, out.split('\n')[1]);
+    eq('16.5 plan 仍零注入', env.state.injectCalls.length, 0);
+  }
+
+  /* 16.6 合集分节复用：旧笔记是批量文件，按 aweme_id 切出这一条 */
+  {
+    const batchNote = [
+      '# 抖音系列笔记',
+      '',
+      '## 1. 合集里的甲',
+      '',
+      `来源：https://www.douyin.com/video/${ID}`,
+      '作者：合集作者',
+      '',
+      '### 逐字稿',
+      '',
+      '[00:01] 合集里的逐字稿',
+      '',
+      '## 2. 别人的',
+      '',
+      `来源：https://www.douyin.com/video/${ID2}`,
+      '作者：乙',
+      '',
+      '### 文案',
+      '',
+      '别人的文案',
+      '',
+    ].join('\n');
+    const env = loadHost({
+      notesStore: makeNotesStore([{ id: '抖音系列笔记 - 2条 - 2026-12-10', content: batchNote, createdAt: SAVED_AT }]),
+      inject: injectFor(false),
+    });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID], ocr: false });
+    ok('16.6 分节复用成功', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    eq('16.6 分节复用：零 fetch', env.state.fetchCalls.length, 0);
+    const md = (env.state.notes[0] && env.state.notes[0].text) || '';
+    ok('16.6 复用的是那一条分节（带它的逐字稿）', md.indexOf('[00:01] 合集里的逐字稿') >= 0);
+    ok('16.6 不带别人的分节', md.indexOf('别人的文案') < 0);
+    const p = await runTool(loadHost({ notesStore: makeNotesStore([{ id: 'x', content: batchNote, createdAt: SAVED_AT }]) }), 'douyin_batch', { urls: [ID], plan: true });
+    ok('16.6 plan 标「来源=合集分节」', String(p.out || '').indexOf('来源=合集分节') >= 0, String(p.out || '').split('\n')[1]);
+  }
+
+  /* 16.7 笔记库缺失（沙箱没有 NOTES_STORE）→ 当「没有旧笔记」，行为与旧版一致 */
+  {
+    const env = loadHost({ inject: injectFor(false) });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID], ocr: false });
+    ok('16.7 无笔记库时照常跑', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    ok('16.7 摘要无复用说明', String(r.out || '').indexOf('复用说明') < 0);
+  }
+
+  /* 16.8 douyin_note 单条：完成度行在「⚠️ 视频内文字未取到」之后 */
+  {
+    const envOkNote = loadHost({
+      inject: injectFor(false),
+      fetchImpl: (u) => {
+        if (u.endsWith('/v1/transcribe')) return resp(202, { jobId: 'jn' });
+        return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 2, text: '一句' }] });
+      },
+    });
+    const rOk = await runTool(envOkNote, 'douyin_note', { url: ID, ocr: false });
+    ok('16.8 有逐字稿 → 完成度：完整（逐字稿 1 段）',
+      String(rOk.out || '').indexOf('完成度：完整（逐字稿 1 段）') >= 0, String(rOk.out || '').split('\n')[0]);
+
+    const envBad = loadHost({ inject: injectFor(true) });
+    const rBad = await runTool(envBad, 'douyin_note', { url: ID, ocr: false });
+    const lines = String(rBad.out || '').split('\n');
+    ok('16.8 两项都取不到：首行仍是警示', lines[0].indexOf('⚠️ 视频内文字未取到') === 0, lines[0]);
+    eq('16.8 完成度行紧跟警示之后（素材笔记）', lines[1], '完成度：素材笔记（缺视频内文字）');
+  }
+
+  /* 16.10 显式 ocr:true → auto 不复用（本次要的就是画面文字，旧笔记通常没有） */
+  {
+    const env = loadHost({
+      notesStore: makeNotesStore([noteRow(NOTE_FULL)]),
+      inject: injectFor(false),
+      fetchImpl: (u) => {
+        if (u.endsWith('/v1/transcribe')) return resp(202, { jobId: 'jo' });
+        if (u.endsWith('/v1/ocr')) return resp(202, { jobId: 'oo' });
+        if (u.indexOf('/v1/jobs/oo') >= 0) return resp(200, { status: 'done', language: 'zh', ocr_segments: [{ start: 1, end: 2, text: '画面' }], screenshots: [] });
+        return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 2, text: '本次逐字稿' }] });
+      },
+    });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID], ocr: true });
+    ok('16.10 ocr:true 时不抛错', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    ok('16.10 ocr:true 照常取数（不复用旧笔记）',
+      env.state.injectCalls.some((c) => c.name === 'douyinInfo') && env.state.injectCalls.some((c) => c.name === 'douyinPlayAddr'),
+      JSON.stringify(env.state.injectCalls.map((c) => c.name)));
+    ok('16.10 摘要无（复用）', String(r.out || '').indexOf('（复用）') < 0);
+  }
+
+  /* 16.9 schema：reuse / plan 都是可选 boolean（工具数不变，只加参数） */
+  {
+    const env = loadHost();
+    const bp = (env.tool('douyin_batch').input_schema || {}).properties || {};
+    eq('16.9 reuse 是 boolean', (bp.reuse || {}).type, 'boolean');
+    eq('16.9 plan 是 boolean', (bp.plan || {}).type, 'boolean');
+    eq('16.9 required 仍是 [urls]', (env.tool('douyin_batch').input_schema || {}).required, ['urls']);
+    eq('16.9 工具数不变（只加参数）', env.host.tools.length, 31);
+    ok('16.9 batch description 写明「完成度」是汇报口径',
+      String(env.tool('douyin_batch').description).indexOf('返回里的「完成度」行是汇报口径') >= 0);
+    ok('16.9 note description 写明「完成度」是汇报口径',
+      String(env.tool('douyin_note').description).indexOf('返回里的「完成度」行是汇报口径') >= 0);
+  }
+}
+
+/* ── [17] 断点复跑「都已收录」也要报完成度 / 图文单独计数 / 复用条目画面段数
+ * 背景（用户真实事故）：断点只记「成功过」，上次那条可能是素材笔记（逐字稿 0 段）。
+ * 所以 `已全部完成：这批 N 条之前都已收录` 本身就是另一种假完成 —— 必须逐条只读核对完整度。
+ * std: STD-053 | 项目测试口径（测试即契约，只追加断言）| 整组新增
+ * std: STD-004 | RFC 2119/8174 | MUST 先给完成度 / MUST NOT 把「之前跑过」说成「全部完成」
+ */
+console.log('[17] 断点复跑：都已收录也报完成度 / 图文单独计数 / 复用条目画面段数');
+{
+  const ID2 = '7300000000000000002';
+  const SAVED_AT = Date.parse('2026-12-11T13:12:00.000Z');
+  const makeNotesStore = (rows) => {
+    const all = (Array.isArray(rows) ? rows : []).slice();
+    return {
+      get: async (id) => all.find((e) => e && String(e.id) === String(id).trim()) || null,
+      list: async () => all.slice(),
+      put: async () => true,
+      remove: async () => true,
+      clear: async () => true,
+    };
+  };
+  const NOTE_FULL = [
+    '---', 'title: "旧笔记标题"', 'type: "video"', `aweme_id: "${ID}"`, '---', '',
+    '# 旧笔记标题', '', '> 作者：旧作者 · 类型：视频', '',
+    '## 文案', '', '旧文案', '',
+    '## 逐字稿', '', '[00:00] 甲的旧逐字稿', '[00:10] 第二句', '',
+  ].join('\n');
+  const NOTE_FULL_OCR = [
+    '---', 'title: "旧笔记带画面"', 'type: "video"', `aweme_id: "${ID}"`, '---', '',
+    '# 旧笔记带画面', '',
+    '## 逐字稿', '', '[00:00] 甲的旧逐字稿', '',
+    '## 画面文字', '', '[00:03] 画面一', '[00:07] 画面二', '',
+  ].join('\n');
+  const NOTE_MATERIAL = [
+    '---', 'title: "只有素材"', 'type: "video"', `aweme_id: "${ID}"`, '---', '',
+    '# 只有素材', '', '## 文案', '', '素材正文', '',
+  ].join('\n');
+  const NOTE_IMAGE = [
+    '---', 'title: "旧图文"', 'type: "image"', `aweme_id: "${ID}"`, '---', '',
+    '# 旧图文', '', '## 文案', '', '图文文案', '',
+  ].join('\n');
+  /** 把「这批都已跑过」写进本机断点（重跑时 pending 为空，走早退分支） */
+  const seedDone = (env, ids) => {
+    const key = env.s.DOUYIN.batchKey(ids);
+    const done = {};
+    for (const id of ids) done[id] = '旧标题';
+    env.s.chrome.storage.local.get = async () => ({ [key]: { done, updatedAt: '2026-12-12T00:00:00.000Z' } });
+    return key;
+  };
+  const injectFor = (opts) => (req) => {
+    const n = req.func && req.func.name;
+    if (n === 'douyinInfo') {
+      const id = (req.args && req.args[0]) || ID;
+      const raw = { aweme_id: id, desc: '文案 ' + id, author: { nickname: '作者' }, statistics: {}, images: [], create_time: '', music: { title: '' } };
+      if (opts && opts.image) raw.aweme_type = 68;
+      return { ok: true, source: 'pathname', raw, pageIdentity: { awemeId: id, source: 'pathname' } };
+    }
+    if (n === 'douyinComments') return { ok: true, comments: [], atBottom: true, hasArea: false, modal: false, login: false };
+    if (opts && opts.failPlay) return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+    return { ok: true, playAddr: PLAY, source: 'dom', host: 'v3-web.douyinvod.com', debug: { probed: [] } };
+  };
+
+  /* 17.1 断点命中 + 旧笔记不完整 → 报缺逐字稿 + 下一步，且绝不写「已全部完成」 */
+  {
+    const env = loadHost({ notesStore: makeNotesStore([{ id: ID, content: NOTE_MATERIAL, createdAt: SAVED_AT }]), inject: injectFor({}) });
+    seedDone(env, [ID]);
+    const r = await runTool(env, 'douyin_batch', { urls: [ID] });
+    ok('17.1 不抛错', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    const out = String(r.out || '');
+    ok('17.1 首行改口径：跳过的只是「跑过」，不代表内容完整', out.indexOf('不代表内容完整') >= 0, out.split('\n')[0]);
+    ok('17.1 不再出现「已全部完成」', out.indexOf('已全部完成') < 0, out.split('\n')[0]);
+    ok('17.1 核对出缺逐字稿 1（图文 0）', /完成度：完整 0 · 缺逐字稿 1 · 图文 0/.test(out), out.split('\n')[1]);
+    ok('17.1 给 reset:true 指路 + 单条兜底',
+      out.indexOf('要补齐这 1 条的逐字稿：传 reset:true 重跑这批') >= 0
+      && out.indexOf('douyin_transcript { url, record:true }') >= 0, out.split('\n')[2]);
+    eq('17.1 核对是只读（零注入 / 零 fetch）', [env.state.injectCalls.length, env.state.fetchCalls.length], [0, 0]);
+  }
+
+  /* 17.2 断点命中 + 旧笔记完整 → 缺逐字稿 0，且不再给「要补齐」 */
+  {
+    const env = loadHost({ notesStore: makeNotesStore([{ id: ID, content: NOTE_FULL, createdAt: SAVED_AT }]), inject: injectFor({}) });
+    seedDone(env, [ID]);
+    const r = await runTool(env, 'douyin_batch', { urls: [ID] });
+    const out = String(r.out || '');
+    ok('17.2 完整 1 · 缺逐字稿 0', /完成度：完整 1 · 缺逐字稿 0 · 图文 0/.test(out), out.split('\n')[1]);
+    ok('17.2 没有「要补齐」指路（确实不缺）', out.indexOf('要补齐') < 0);
+    ok('17.2 仍不写「已全部完成」', out.indexOf('已全部完成') < 0);
+  }
+
+  /* 17.3 断点命中 + 笔记库不可用 → 不瞎猜，写「无法核对」并保留 reset:true 指路 */
+  {
+    const env = loadHost({ inject: injectFor({}) }); // 沙箱没有 NOTES_STORE
+    seedDone(env, [ID]);
+    const r = await runTool(env, 'douyin_batch', { urls: [ID] });
+    const out = String(r.out || '');
+    ok('17.3 写「无法核对（本机笔记库不可用）」', out.indexOf('完成度：无法核对（本机笔记库不可用）') >= 0, out.split('\n')[1]);
+    ok('17.3 不瞎猜完整数（无「完成度：完整」）', out.indexOf('完成度：完整') < 0);
+    ok('17.3 保留 reset:true 指路', out.indexOf('传 reset:true 重跑这批') >= 0, out.split('\n')[2]);
+    ok('17.3 不写「已全部完成」', out.indexOf('已全部完成') < 0);
+  }
+
+  /* 17.4 复用条目：旧笔记里确有画面文字 → 该条「画面 K 段」不再是 0 */
+  {
+    const env = loadHost({ notesStore: makeNotesStore([{ id: ID, content: NOTE_FULL_OCR, createdAt: SAVED_AT }]), inject: injectFor({}) });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID], ocr: false });
+    const out = String(r.out || '');
+    ok('17.4 复用条目照实显示画面 2 段（不是 0）', /· 画面 2 段（复用）/.test(out), out.split('\n')[3]);
+    ok('17.4 同时仍标（复用）与逐字稿段数', /逐字稿 1 段（reuse）/.test(out));
+    eq('17.4 复用仍然零 fetch', env.state.fetchCalls.length, 0);
+  }
+
+  /* 17.5 图文条目：计入「图文 1」，不算「缺逐字稿」（没有逐字稿概念） */
+  {
+    const env = loadHost({ inject: injectFor({ image: true }) });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID], transcript: false, ocr: false });
+    ok('17.5 图文批量不抛错', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    const out = String(r.out || '');
+    ok('17.5 图文 1 · 缺逐字稿 0', /完成度：完整 0 · 缺逐字稿 0 · 图文 1 · 失败 0/.test(out), out.split('\n')[1]);
+    ok('17.5 完成度行写明图文单独计数', out.indexOf('（完整 = 逐字稿段数 > 0；图文单独计数）') >= 0);
+  }
+
+  /* 17.6 plan：图文的旧笔记同样区分（「图文：可复用（无需逐字稿）」） */
+  {
+    const env = loadHost({ notesStore: makeNotesStore([{ id: ID, content: NOTE_IMAGE, createdAt: SAVED_AT }]) });
+    const r = await runTool(env, 'douyin_batch', { urls: [ID], plan: true });
+    const out = String(r.out || '');
+    ok('17.6 plan 区分图文（无需逐字稿）', out.indexOf('图文：可复用（无需逐字稿）') >= 0, out.split('\n')[1]);
+    ok('17.6 plan 仍零注入', env.state.injectCalls.length === 0);
+  }
 }
 
 console.log('');
