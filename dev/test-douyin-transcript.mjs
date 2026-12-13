@@ -1454,6 +1454,102 @@ console.log('[17] 断点复跑：都已收录也报完成度 / 图文单独计�
   }
 }
 
+/* ── [18] 逐字稿可自证质量：水印段计 0 + 首行覆盖率（AC5/AC6，工具级）───────────── */
+console.log('[18] 水印判定与覆盖率（工具级：douyin_transcript / douyin_note）');
+{
+  const firstLine = (out) => String(out || '').split('\n')[0];
+  const doneResp = (segments) => resp(200, { status: 'done', language: 'zh', segments });
+
+  /* 18.1 后端只回一段画面水印 → 段数记 0 + 明说「疑似水印」（改前无该语义 → 红） */
+  {
+    const env = loadHost({
+      fetchImpl: (u) => (u.endsWith('/v1/transcribe')
+        ? resp(202, { jobId: 'w1' })
+        : doneResp([{ start: 0, end: 2, text: '字幕by索兰娅' }])),
+    });
+    const r = await runTool(env, 'douyin_transcript', { url: ID });
+    const out = String(r.out || '');
+    ok('18.1 输出含「疑似仅识别到画面水印」', r.ok === true && out.indexOf('疑似仅识别到画面水印') >= 0, out.split('\n')[1]);
+    ok('18.1 输出含「段数：0」', out.indexOf('段数：0') >= 0);
+    ok('18.1 不再出现「段数：1」（水印不算一段逐字稿）', out.indexOf('段数：1') < 0);
+    ok('18.1 输出不含 token', out.indexOf(TOKEN) < 0);
+  }
+
+  /* 18.2 单段普通短句仍是「段数：1」（既有 15.3 口径不变） */
+  {
+    const env = loadHost({
+      fetchImpl: (u) => (u.endsWith('/v1/transcribe')
+        ? resp(202, { jobId: 'w2' })
+        : doneResp([{ start: 0, end: 3, text: '录音转写' }])),
+    });
+    const r = await runTool(env, 'douyin_transcript', { url: ID });
+    ok('18.2 单段普通短句仍计 1 段', r.ok === true && String(r.out).indexOf('段数：1') >= 0,
+      String(r.out).split('\n')[1]);
+  }
+
+  /* 18.3 录音路径：回执 duration=169、段落到 159 → 首行带「覆盖 … / 全长 …」（改前无覆盖段 → 红） */
+  {
+    const envRec = loadHost({
+      withVideo: true,
+      inject: (req) => {
+        const n = req.func && req.func.name;
+        if (n === 'douyinPlayAddr' || n === 'douyinDetailPlayAddr') return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+        if (n === 'recordStart') return { ok: true, mime: 'audio/webm', duration: 169, playbackRate: 1, playingConfirmed: true };
+        // currentTime 已到片尾 → 一次轮询即 eof 收尾（不真等）
+        if (n === 'recordPoll') return { ok: true, base64: 'QUJD', bytes: 3, state: 'recording', done: false, currentTime: 168.6, duration: 169 };
+        if (n === 'recordStop') return { ok: true, state: 'stopped' };
+        return { ok: true, playAddr: PLAY, source: 'dom' };
+      },
+      fetchImpl: (u) => (u.endsWith('/v1/upload')
+        ? resp(202, { jobId: 'u3' })
+        : doneResp([{ start: 0, end: 159, text: '整段逐字稿' }])),
+    });
+    const r = await runTool(envRec, 'douyin_transcript', { url: ID, record: true });
+    ok('18.3 录音兜底成功', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    ok('18.3 首行带「覆盖 00:00–02:39 / 全长 02:49」',
+      /覆盖 00:00–02:39 \/ 全长 02:49/.test(firstLine(r.out)), firstLine(r.out));
+  }
+
+  /* 18.4 无时长来源 → 首行只写覆盖段，不出现「全长」 */
+  {
+    const envRec = loadHost({
+      withVideo: true,
+      inject: (req) => {
+        const n = req.func && req.func.name;
+        if (n === 'douyinPlayAddr' || n === 'douyinDetailPlayAddr') return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+        if (n === 'recordStart') return { ok: true, mime: 'audio/webm', playbackRate: 1, playingConfirmed: true };
+        if (n === 'recordPoll') return { ok: true, base64: 'QUJD', bytes: 3, state: 'stopped', done: true, currentTime: 5, duration: 0 };
+        if (n === 'recordStop') return { ok: true, state: 'stopped' };
+        return { ok: true, playAddr: PLAY, source: 'dom' };
+      },
+      fetchImpl: (u) => (u.endsWith('/v1/upload')
+        ? resp(202, { jobId: 'u4' })
+        : doneResp([{ start: 0, end: 5, text: '整段逐字稿' }])),
+    });
+    const r = await runTool(envRec, 'douyin_transcript', { url: ID, record: true });
+    const out = String(r.out || '');
+    ok('18.4 首行有「覆盖 00:00–00:05」', r.ok === true && /覆盖 00:00–00:05/.test(firstLine(out)), firstLine(out));
+    ok('18.4 无时长来源 → 不写「全长」', out.indexOf('全长') < 0);
+  }
+
+  /* 18.5 笔记路径同口径：水印段 → frontmatter transcript_segments 记 0（不与摘要各算一套） */
+  {
+    const envNote = loadHost({
+      inject: (req) => (req.func && req.func.name === 'douyinInfo'
+        ? { ok: true, source: 'pathname', raw: { aweme_id: ID, desc: '文案', author: { nickname: '作者' }, statistics: {}, images: [], create_time: '', music: { title: '' } }, pageIdentity: { awemeId: ID, source: 'pathname' } }
+        : { ok: true, playAddr: PLAY, source: 'dom', host: 'v3-web.douyinvod.com', debug: { probed: [] } }),
+      fetchImpl: (u) => (u.endsWith('/v1/transcribe')
+        ? resp(202, { jobId: 'w5' })
+        : doneResp([{ start: 0, end: 2, text: '字幕by索兰娅' }])),
+    });
+    const r = await runTool(envNote, 'douyin_note', { url: ID, ocr: false });
+    const md = (envNote.state.notes[0] && envNote.state.notes[0].text) || '';
+    ok('18.5 笔记落盘成功', r.ok === true, r.ok ? '' : String(r.msg).slice(0, 120));
+    ok('18.5 frontmatter 写 transcript_segments: 0', /^transcript_segments: 0$/m.test(md),
+      md.split('\n').slice(0, 16).join(' | ').slice(0, 180));
+  }
+}
+
 console.log('');
 console.log(pass + ' 通过，' + fail + ' 失败');
 process.exit(fail ? 1 : 0);

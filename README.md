@@ -273,18 +273,18 @@ node dev/test-compact.mjs    # 上下文压缩切点与摘要请求（19 项）
 node dev/test-skills.mjs     # Skill 解析 / 合并 / 索引（28 项）
 node dev/test-sessions.mjs   # 会话导出 / 搜索 / 用量与费用估算（31 项）
 node dev/test-agent.mjs      # agent 循环：工具配对、审批、异常、步数上限（51 项）
-node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区（162 项）
+node dev/test-host.mjs       # 动作分级、门禁、跨 frame 路由、双击/拖拽/手势/键盘/选区 / 录音归因（播放失败码 + 0 字节四向：未确认在播 / 未缓冲 / 页面消失 / 空录音）（175 项）
 node dev/test-commands.mjs   # 侧栏 / 与 @ 命令面板：前缀识别 / 过滤 / 插入文案 / 键盘互斥 / 防漂移（62 项）
 node dev/test-video.mjs      # YouTube：URL 识别 / XML 解析 / 语言选择 / 媒体挑选与白名单 / ASR·OCR 三态与错误文案 / 章节·封面 / 笔记组装 / 页面注入 / 播放列表与 youtube_collection（797 项）
 node dev/test-youtube-media.mjs # YouTube 页面取流：直链候选与续传 / Range 与放行窗口 / 403 换候选用例 / 上传兜底形状（104 项）
-node dev/test-douyin.mjs     # 抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段（含清洗）/ 统计「未取到」/ 文案清洗 / 页面话题承接 / 计数解析·短标题 / 逐字稿三态纯函数 / 图片内嵌（MIME·base64·data URI·渲染矩阵）/ 完成度写入产物（transcript_segments·合集三计数）（386 项）
+node dev/test-douyin.mjs     # 抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段（含清洗）/ 统计「未取到」/ 文案清洗 / 页面话题承接 / 计数解析·短标题 / 逐字稿三态纯函数 / 图片内嵌（MIME·base64·data URI·渲染矩阵）/ 完成度写入产物（transcript_segments·合集三计数）/ 水印判定与逐字稿覆盖范围（415 项）
 node dev/test-douyin-page.mjs # 抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 可见 DOM 富提取 / 作者排除 self / 统计 DOM 解析 / 封面白名单（含 og:image）/ 回复 isReply / 评论默认 30（151 项）
 node dev/test-douyin-collection.mjs # 抖音收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成（242 项）
-node dev/test-douyin-transcript.mjs # 抖音逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与体积 / 图片内嵌与 4MB 预算 / 复用旧笔记 plan·reuse·完成度（340 项）
+node dev/test-douyin-transcript.mjs # 抖音逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与体积 / 图片内嵌与 4MB 预算 / 复用旧笔记 plan·reuse·完成度 / 水印段数记 0 与首行覆盖段（351 项）
 node dev/test-douyin-ocr.mjs # 抖音画面 OCR：工具与 schema 契约 / 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done（段+截图绝对地址）/ 固定 180s 超时 / 截图路径白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / 合集 schema 默认关 / token 合规（176 项）
 node dev/test-notes.mjs      # 笔记库：纯函数 / 存储层（内存适配器）/ 宿主自动入库 / note_list·note_get·note_delete（91 项）
 node dev/test-bilibili.mjs   # B 站：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级（含 backup 候选）/ 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / 合集纯函数与宿主集成 / 三新工具（逐字稿·画面文字·多P批量）与多 P 纯函数 / skill 与文档（547 项）
-node dev/test-recorder.mjs   # 标签页录音：消息协议 / MediaRecorder 分片 / 停止与错误码 / 宿主接线 / 页面内 captureStream 路径（148 项）
+node dev/test-recorder.mjs   # 标签页录音：消息协议 / MediaRecorder 分片 / 停止与错误码 / 宿主接线 / 页面内 captureStream 路径 / 选 <video>·在播确认（含 ended 续播）·seek 后等缓冲·recordStop 复原选中元素（187 项）
 node dev/test-debug-log.mjs  # 本机调试日志：脱敏（token/authorization/cookie/query）/ 环形缓冲 / debug_* 工具与导出（49 项）
 node dev/test-errors.mjs     # 失败语义统一：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / self_diag·debug_export 计数接线（162 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
@@ -336,7 +336,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**3546 项单测**全通过（18 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact）
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**3638 项单测**全通过（18 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact）
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**
@@ -368,6 +368,8 @@ taskkill /PID <pid> /T /F                      # 用完关掉
   已加两条出口：① **页面内同源调 `/aweme/v1/web/aweme/detail/`** 取 `aweme_detail.video.play_addr`（`PAGE.douyinDetailPlayAddr`，自动兜底一次）；② `douyin_transcript({ record:true })` **录页面声音 → `/v1/upload` 上传 → 同一条转写轮询**（**从视频开头录**，实时 ≈ 视频时长）。
   验证状态：兜底链路已有单测（`dev/test-douyin-transcript.mjs` 组 `[12]`），**真机站点效果 `[未验证]`**（本次改动环境无可用的抖音登录态标签页）
 - [ ] **录音兜底是实时成本**（2026-12-12 实测）—— 10 分钟视频 ≈ 10 分钟录音，且要求页面正在播放（`<video>` 有音轨）；`tab_record` 单次上限 900 秒、`rate` 最高 2，只适合补单条，不适合批量
+- [ ] **录音不再静默失败，但轮询仍取第一个 `<video>`**（2026-12-13）—— 开录前会三级选 `<video>`（`videoIndex`/`videoCount` 可核对）并确认真的在播（`playingConfirmed`），`fromStart` seek 后等开头缓冲；0 字节按 `record-unconfirmed` / `record-not-buffered` / `record-page-gone` / `empty` 四向归因，各带「下一步」。**已知偏差**：`recordPoll` 仍取第一个 `<video>` → 多 `<video>` 页面上「到片尾即停」可能不触发，录制由 `maxSeconds` 收尾（`recordStop` 已按 `recordStart` 选中的元素复原，不再误改另一个 `<video>`）
+- [ ] **逐字稿可自证覆盖到哪**（2026-12-13）—— 单段 ≤20 字且命中窄样式（`字幕by` / `字幕：by` / `@某人 制作|出品|剪辑`）判为「疑似画面水印」，按 `段数：0` 呈现（宁漏判不误杀）；首行带 `覆盖 00:00–02:39 / 全长 02:49`，**覆盖 / 全长 ≥ 90% 才算完整**，不足要标缺口；无时长来源时不写「全长」
 - [ ] **`tabCapture` 在当前入口形态下拿不到授权**（2026-12-12 实测）—— `setPanelBehavior({openPanelOnActionClick:true})` 下点图标只切侧栏，Chrome 跳过 tab 级授权，`getMediaStreamId` 必报 `Extension has not been invoked for the current page`；已改用页面内 `<video>.captureStream()`（无需授权），旧 `tabCapture` + `offscreen` 实现保留但不调用
 
 <details>

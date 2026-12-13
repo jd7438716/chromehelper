@@ -6,6 +6,7 @@
 //   2) offscreen.js —— 消息协议 start / stop / error / 达上限（假 MediaRecorder + 假 FileReader + 假定时器）
 //
 // 不测真录音（需要真 Chrome + tabCapture 手势），真实链路见 dev/e2e / 真机验收记录。
+// std: STD-190 | 项目测试口径（测试即契约）| 既有断言一条不删、期望值不改；新增断言必须可判真假（无 `|| true`）
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
@@ -34,6 +35,29 @@ console.log('\n[1] mime 选择（优先 opus，退 webm）');
   eq('isSupported 抛错 → 按不支持处理', R.pickMime(() => { throw new Error('x'); }), '');
   eq('显式指定 mimeType 且受支持 → 用指定的', R.pickMime((m) => m === 'audio/ogg', 'audio/ogg'), 'audio/ogg');
   eq('显式指定但不受支持 → 仍退 opus', R.pickMime((m) => m === 'audio/webm;codecs=opus', 'audio/ogg'), 'audio/webm;codecs=opus');
+}
+
+console.log('\n[1b] 错误码文案：播放失败与 0 字节三向归因（AC4 单源）');
+{
+  const codes = ['autoplay-blocked', 'not-playing', 'record-unconfirmed', 'record-not-buffered', 'empty'];
+  const texts = codes.map((c) => R.errorText(c));
+  ok('5 条新码文案都非空', texts.every((t) => typeof t === 'string' && t.length > 0));
+  ok('5 条文案互不相同', new Set(texts).size === codes.length, String(new Set(texts).size));
+  ok('每条都带可执行下一步（下一步：）', texts.every((t) => t.indexOf('下一步：') >= 0));
+  ok('autoplay-blocked 指向「自动播放」', /自动播放/.test(R.errorText('autoplay-blocked')));
+  ok('not-playing 明说「没确认到视频在播放」且与 autoplay-blocked 不同',
+    /没确认到视频在播放/.test(R.errorText('not-playing'))
+    && R.errorText('not-playing') !== R.errorText('autoplay-blocked'));
+  const zero = ['record-unconfirmed', 'record-not-buffered', 'empty'].map((c) => R.errorText(c));
+  ok('三句 0 字节文案都保留「没录到声音」', zero.every((t) => t.indexOf('没录到声音') >= 0));
+  ok('三句 0 字节的「下一步」分别指向 点播放 / 缓冲 / 音量',
+    zero[0].indexOf('点播放') >= 0 && zero[1].indexOf('缓冲') >= 0 && zero[2].indexOf('音量') >= 0);
+  ok('empty 不再说「可能刚开始就被停止」', R.errorText('empty').indexOf('可能刚开始就被停止') < 0);
+  ok('detail 只进括号（新码同样）', /（detail）$/.test(R.errorText('record-unconfirmed', 'detail')));
+  ok('record-page-gone 指向「页面」+「下一步：」，且不与三句 0 字节文案重名',
+    R.errorText('record-page-gone').indexOf('页面') >= 0
+    && R.errorText('record-page-gone').indexOf('下一步：') >= 0
+    && ['record-unconfirmed', 'record-not-buffered', 'empty'].every((c) => R.errorText(c) !== R.errorText('record-page-gone')));
 }
 
 console.log('\n[2] maxMs / rate / seconds 夹取');
@@ -334,16 +358,30 @@ function makeVideo(cfg) {
     muted: !!c.muted,
     playbackRate: c.playbackRate === undefined ? 1 : c.playbackRate,
     paused: c.paused !== false, // 默认暂停：recordStart 必须自己 play()
-    ended: false,
+    ended: c.ended === true,
     duration: c.duration === undefined ? 60 : c.duration,
-    currentTime: 0,
+    currentTime: c.currentTime === undefined ? 0 : Number(c.currentTime),
     playCalls: 0,
     pauseCalls: 0,
+    // 生产形状（AC1/AC2/AC3 用）：默认保持「非标准桩」——videoWidth 0、无 readyState、无 buffered，
+    // 既有 [8]/[9]/[10] 因此继续走兼容分支（期望值一条不改）。
+    videoWidth: c.videoWidth === undefined ? 0 : Number(c.videoWidth),
+    __captureCalls: 0,
     _listeners: {},
-    play() { v.playCalls++; v.paused = false; return Promise.resolve(); },
+    play() {
+      v.playCalls++;
+      if (c.playRejects) return Promise.reject(new Error('NotAllowedError'));
+      if (c.playPending) { v.paused = false; return new Promise(() => {}); } // 永不 settle（MSE 卡流形态）
+      v.paused = false;
+      return Promise.resolve();
+    },
     pause() { v.pauseCalls++; v.paused = true; },
     addEventListener(ev, fn) { (v._listeners[ev] = v._listeners[ev] || []).push(fn); },
   };
+  // 只在该配置显式给出时才挂载，避免把「非标准桩」隐式变成标准媒体元素
+  if (c.readyState !== undefined) v.readyState = Number(c.readyState);
+  if (c.seeking !== undefined) v.seeking = !!c.seeking;
+  if (c.buffered !== undefined) v.buffered = c.buffered;
   const tracks = [];
   for (let i = 0; i < (c.audioTracks === undefined ? 1 : c.audioTracks); i++) {
     tracks.push({ stopped: false, stop() { this.stopped = true; } });
@@ -361,7 +399,7 @@ function makeVideo(cfg) {
   } else if (c.mozOnly) {
     v.mozCaptureStream = () => stream;
   } else {
-    v.captureStream = () => stream;
+    v.captureStream = () => { v.__captureCalls++; return stream; };
   }
   v.__stream = stream;
   return v;
@@ -397,20 +435,31 @@ function loadPage(cfg) {
   }
   FakeRecorder.isTypeSupported = (m) => (c.supported || ['audio/webm;codecs=opus', 'audio/webm']).indexOf(m) >= 0;
 
-  const video = c.video === null ? null : makeVideo(c.video || {});
-  const document = { querySelector: (sel) => (sel === 'video' ? video : null) };
+  const videos = Array.isArray(c.videos)
+    ? c.videos.map((vc) => (vc === null ? null : makeVideo(vc))).filter(Boolean)
+    : [c.video === null ? null : makeVideo(c.video || {})].filter(Boolean);
+  const video = videos[0] || null;
+  const document = {
+    querySelector: (sel) => (sel === 'video' ? video : null),
+    querySelectorAll: (sel) => (sel === 'video' ? videos.slice() : []),
+  };
+  // 可选假时钟：setTimeout 立即触发 + Date.now 可推进（5 秒等待用例即时完成，避免测试变慢）
+  const clock = c.clock || null;
   const sandbox = {
     console, document,
     MediaRecorder: FakeRecorder,
     MediaStream: function MediaStream(tracks) { this._t = tracks || []; },
-    Blob, atob, btoa, Uint8Array, ArrayBuffer, Promise, Date, setTimeout, clearTimeout,
+    Blob, atob, btoa, Uint8Array, ArrayBuffer, Promise,
+    Date: clock ? { now: () => clock.now() } : Date,
+    setTimeout: clock ? (fn, ms) => clock.setTimeout(fn, ms) : setTimeout,
+    clearTimeout: clock ? (t) => clock.clearTimeout(t) : clearTimeout,
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(pageCode, sandbox);
   sandbox.document = document;
-  return { PAGE: sandbox.PAGE, sandbox, recordings, video, document };
+  return { PAGE: sandbox.PAGE, sandbox, recordings, video, videos, document };
 }
 
 const b64ToBuf = (b64) => Buffer.from(String(b64 || ''), 'base64');
@@ -597,6 +646,251 @@ console.log('\n[11] 60MiB 上限（lib/recorder.js#overLimit）');
   eq('上限常量 = 60MiB', R.UPLOAD_MAX_BYTES, 62914560);
   ok('超限文案与 video.js 同口径', R.errorText('upload-too-large') === '音频过大（>60MB），请改用字幕或代理',
     R.errorText('upload-too-large'));
+}
+
+console.log('\n[12] recordStart：选对 <video> / 开录前确认在播 / fromStart 等缓冲（AC1–AC3）');
+{
+  /** 假时钟：setTimeout 立即触发并把 Date.now 推进 step 毫秒；onTick 用来推进 currentTime（5s 等待即时完成） */
+  const mkClock = () => {
+    let now = 0;
+    const c = {
+      onTick: null,
+      now: () => now,
+      setTimeout: (fn, ms) => {
+        const dt = Math.max(1, Number(ms) || 1);
+        now += dt;
+        if (c.onTick) c.onTick(dt);
+        fn();
+        return {};
+      },
+      clearTimeout: () => {},
+    };
+    return c;
+  };
+  /** currentTime 改成可读写，且「seek 到 0 后不再自动前进」——避免刚 seek 完又被假时钟推走 */
+  const seekAware = (v, perTick) => {
+    let ct = Number(v.currentTime) || 0;
+    let seekedZero = false;
+    Object.defineProperty(v, 'currentTime', {
+      configurable: true,
+      get: () => ct,
+      set: (x) => { ct = Number(x) || 0; if (ct === 0) seekedZero = true; },
+    });
+    return () => { if (!seekedZero) ct += perTick; };
+  };
+
+  // [12.1] 占位 video 在前 + 正在播的 video 在后 → 必须选后者（改前固定取第一个 → 红）
+  {
+    const clock = mkClock();
+    const env = loadPage({
+      videos: [
+        { videoWidth: 0, readyState: 0, duration: NaN },
+        { videoWidth: 720, readyState: 4, duration: 60, paused: true },
+      ],
+      clock,
+    });
+    clock.onTick = () => { env.videos[1].currentTime += 0.6; };
+    const r = await env.PAGE.recordStart(1);
+    ok('[12.1] captureStream 只落在第二个 <video> 上',
+      env.videos[0].__captureCalls === 0 && env.videos[1].__captureCalls === 1,
+      JSON.stringify([env.videos[0].__captureCalls, env.videos[1].__captureCalls]));
+    ok('[12.1] 录制流确实来自第二个 video 的音轨',
+      env.recordings.length === 1 && env.recordings[0].stream._t === env.videos[1].__stream._audio);
+    ok('[12.1] 回执带选中下标与 <video> 总数',
+      r.videoIndex === 1 && r.videoCount === 2, JSON.stringify({ i: r.videoIndex, n: r.videoCount }));
+  }
+
+  // [12.2] 只有占位（无 duration）+ 一个 duration>0 的 video → 规则②选后者
+  {
+    const env = loadPage({
+      videos: [
+        { videoWidth: 0, readyState: 0, duration: NaN },
+        { duration: 30 },
+      ],
+    });
+    const r = await env.PAGE.recordStart(1);
+    ok('[12.2] 规则②（duration 有限且 > 0）选到第二个',
+      r.ok === true && r.videoIndex === 1 && env.videos[1].__captureCalls === 1,
+      JSON.stringify({ ok: r.ok, i: r.videoIndex, c: env.videos.map((v) => v.__captureCalls) }));
+  }
+
+  // [12.3] 页面无 <video> → no-video，且不建 MediaRecorder（既有 [8] 同口径）
+  {
+    const env = loadPage({ videos: [] });
+    eq('[12.3] 无 <video> → {__err:"no-video"}', await env.PAGE.recordStart(1), { __err: 'no-video' });
+    eq('[12.3] 不建 MediaRecorder', env.recordings.length, 0);
+  }
+
+  // [12.4] 全为占位（无 duration）→ 规则③退化为第一个，不报 no-video
+  {
+    const clock = mkClock();
+    const env = loadPage({
+      videos: [
+        { videoWidth: 0, readyState: 0, duration: NaN },
+        { videoWidth: 0, readyState: 0, duration: NaN },
+      ],
+      clock,
+    });
+    clock.onTick = () => { env.videos.forEach((v) => { v.currentTime += 0.6; }); };
+    const r = await env.PAGE.recordStart(1);
+    ok('[12.4] 规则③退化到第一个 <video>（仍开录，不报 no-video）',
+      r.ok === true && r.videoIndex === 0 && env.videos[0].__captureCalls === 1,
+      JSON.stringify({ ok: r.ok, i: r.videoIndex }));
+  }
+
+  // [12.5] play() 被拒 → autoplay-blocked（改前 catch(){} 吞掉后照样开录 → 红）
+  {
+    const env = loadPage({ video: { videoWidth: 720, readyState: 4, paused: true, playRejects: true } });
+    eq('[12.5] play() reject → {__err:"autoplay-blocked"}', await env.PAGE.recordStart(1), { __err: 'autoplay-blocked' });
+    eq('[12.5] 失败不建 MediaRecorder', env.recordings.length, 0);
+  }
+
+  // [12.6] play() 成功但进度不动 → not-playing（改前返回 ok:true 且开录 → 红）
+  {
+    const clock = mkClock(); // 故意不推进 currentTime
+    const env = loadPage({ video: { videoWidth: 720, readyState: 4, paused: true }, clock });
+    eq('[12.6] 进度不动 → {__err:"not-playing"}', await env.PAGE.recordStart(1), { __err: 'not-playing' });
+    eq('[12.6] 失败不建 MediaRecorder', env.recordings.length, 0);
+    ok('[12.6] 失败不污染页面：原本暂停的元素退回暂停、静音位未动',
+      env.videos[0].paused === true && env.videos[0].muted === false,
+      JSON.stringify({ paused: env.videos[0].paused, muted: env.videos[0].muted }));
+  }
+
+  // [12.7] 进度前进 0.6s → 确认在播并开录
+  {
+    const clock = mkClock();
+    const env = loadPage({ video: { videoWidth: 720, readyState: 4, paused: true }, clock });
+    clock.onTick = () => { env.videos[0].currentTime += 0.6; };
+    const r = await env.PAGE.recordStart(1);
+    ok('[12.7] 进度前进 → ok + playingConfirmed + 只建 1 个 MediaRecorder',
+      r.ok === true && r.playingConfirmed === true && env.recordings.length === 1,
+      JSON.stringify({ ok: r.ok, p: r.playingConfirmed, n: env.recordings.length }));
+  }
+
+  // [12.8] 可测性门：非标准桩（无 readyState）→ playingConfirmed:false，且不阻塞（生产不可达）
+  {
+    const env = loadPage({ video: {} });
+    const r = await env.PAGE.recordStart(1);
+    ok('[12.8] 非标准桩如实回执 playingConfirmed:false（不伪装成已确认）',
+      r.ok === true && r.playingConfirmed === false && env.recordings.length === 1,
+      JSON.stringify({ ok: r.ok, p: r.playingConfirmed }));
+  }
+
+  // [12.9] buffered 覆盖开头 → seeked + fromStart 为真，且停在 0（改前回执无 seeked → 红）
+  {
+    const clock = mkClock();
+    const env = loadPage({
+      video: { videoWidth: 720, readyState: 4, paused: true, buffered: { length: 1, start: () => 0, end: () => 60 } },
+      clock,
+    });
+    clock.onTick = seekAware(env.videos[0], 0.6);
+    const r = await env.PAGE.recordStart(1, true);
+    ok('[12.9] 开头已缓冲 → fromStart/seeked 真、notBuffered 假、currentTime 归零',
+      r.ok === true && r.fromStart === true && r.seeked === true && r.notBuffered === false
+      && r.bufferedVerified === true && env.videos[0].currentTime === 0,
+      JSON.stringify({ fs: r.fromStart, sd: r.seeked, nb: r.notBuffered, ct: env.videos[0].currentTime }));
+  }
+
+  // [12.10] buffered 为空 + 假时钟推进 5s → 降级（fromStart:false + notBuffered:true）但仍如实开录
+  {
+    const clock = mkClock();
+    const env = loadPage({ video: { videoWidth: 720, readyState: 4, paused: true, buffered: { length: 0 } }, clock });
+    clock.onTick = seekAware(env.videos[0], 0.6);
+    const r = await env.PAGE.recordStart(1, true);
+    ok('[12.10] 开头未缓冲 → 降级不报假成功（fromStart:false + notBuffered:true）且仍开录',
+      r.ok === true && r.fromStart === false && r.notBuffered === true && env.recordings.length === 1,
+      JSON.stringify({ fs: r.fromStart, nb: r.notBuffered, n: env.recordings.length }));
+    ok('[12.10] 降级时 bufferedVerified 不得仍为 true（「已验证」+「没缓冲」不能同时出现）',
+      r.bufferedVerified === false, String(r.bufferedVerified));
+  }
+
+  // [12.13] 入口即「已播完」（ended）→ 必须重新 play() 并确认进度（改前：playCalls=0 + ended 短路 → 假 ok）
+  {
+    const clock = mkClock();
+    const env = loadPage({
+      video: { videoWidth: 720, readyState: 4, paused: true, ended: true, duration: 60, currentTime: 60 },
+      clock,
+    });
+    clock.onTick = () => { env.videos[0].currentTime += 0.6; };
+    const r = await env.PAGE.recordStart(1);
+    ok('[12.13] 已播完入口 → 重新 play() 且确认在播后才开录',
+      r.ok === true && r.playingConfirmed === true && env.videos[0].playCalls === 1 && env.recordings.length === 1,
+      JSON.stringify({ ok: r.ok, p: r.playingConfirmed, play: env.videos[0].playCalls, n: env.recordings.length }));
+  }
+
+  // [12.14] 入口即 ended 且 play() 后进度不动 → not-playing（不得因 ended 短路而报「已确认在播」）
+  {
+    const clock = mkClock(); // 不推进 currentTime
+    const env = loadPage({
+      video: { videoWidth: 720, readyState: 4, paused: true, ended: true, duration: 60, currentTime: 60 },
+      clock,
+    });
+    eq('[12.14] ended 入口 + 进度不动 → {__err:"not-playing"}', await env.PAGE.recordStart(1), { __err: 'not-playing' });
+    eq('[12.14] 失败不建 MediaRecorder', env.recordings.length, 0);
+  }
+
+  // [12.11] currentTime setter 抛错 → 降级但不开挂（既有 [8]「seek 抛错不致命」同口径）
+  {
+    const env = loadPage({ video: { paused: true } });
+    let seekTried = 0;
+    Object.defineProperty(env.videos[0], 'currentTime', {
+      configurable: true,
+      get() { return 33; },
+      set() { seekTried += 1; throw new Error('seek not allowed'); },
+    });
+    const r = await env.PAGE.recordStart(1, true);
+    ok('[12.11] seek 抛错 → fromStart:false + notBuffered:true，但仍 ok 并开录',
+      r.ok === true && r.fromStart === false && r.notBuffered === true && seekTried === 1 && env.recordings.length === 1,
+      JSON.stringify({ ok: r.ok, fs: r.fromStart, nb: r.notBuffered, t: seekTried }));
+  }
+
+  // [12.15] play() 长期 pending（MSE 卡流）→ 5s 预算内归因 not-playing，不开录、不无限挂起（verify V2）
+  {
+    const clock = mkClock();
+    const env = loadPage({
+      video: { videoWidth: 720, readyState: 4, paused: true, playPending: true },
+      clock,
+    });
+    const r = await env.PAGE.recordStart(1);
+    eq('[12.15] play() 永不 settle → {__err:"not-playing"}（不挂起）', r, { __err: 'not-playing' });
+    eq('[12.15] 失败不建 MediaRecorder', env.recordings.length, 0);
+    ok('[12.15] 失败不污染页面：原本暂停的元素退回暂停',
+      env.videos[0].paused === true, JSON.stringify({ paused: env.videos[0].paused }));
+  }
+
+  // [12.16] 多 <video>：recordStart 选中的是第 2 个 → recordStop 必须复原**同一个**元素，第 1 个不许被动（verify V1）
+  {
+    const clock = mkClock();
+    const env = loadPage({
+      videos: [
+        { muted: false, paused: false, playbackRate: 1.5, duration: NaN }, // 用户正在看的那个（第一个）
+        { videoWidth: 720, readyState: 4, muted: true, paused: true, duration: 60 },
+      ],
+      clock,
+    });
+    clock.onTick = () => { env.videos[1].currentTime += 0.6; };
+    const r = await env.PAGE.recordStart(1);
+    ok('[12.16] 选中第 2 个 <video> 并开录',
+      r.ok === true && r.videoIndex === 1 && env.recordings.length === 1,
+      JSON.stringify({ ok: r.ok, i: r.videoIndex, n: env.recordings.length }));
+    ok('[12.16] 开录后第 2 个元素被解除静音并播放',
+      env.videos[1].muted === false && env.videos[1].paused === false,
+      JSON.stringify({ muted: env.videos[1].muted, paused: env.videos[1].paused }));
+    const st = await env.PAGE.recordStop();
+    ok('[12.16] recordStop 复原被选中元素（muted / paused / playbackRate）',
+      st.ok === true && env.videos[1].muted === true && env.videos[1].paused === true
+      && env.videos[1].playbackRate === 1,
+      JSON.stringify({ muted: env.videos[1].muted, paused: env.videos[1].paused, rate: env.videos[1].playbackRate }));
+    ok('[12.16] 未选中的第 1 个元素状态未被反向改写（不暂停/不静音/不改倍速）',
+      env.videos[0].muted === false && env.videos[0].paused === false && env.videos[0].playbackRate === 1.5,
+      JSON.stringify({ muted: env.videos[0].muted, paused: env.videos[0].paused, rate: env.videos[0].playbackRate }));
+  }
+
+  // [12.12] 守卫：本任务不新增页面注入函数（PAGE 键数仍是 33）
+  {
+    const env = loadPage({ video: {} });
+    eq('[12.12] PAGE 键数仍是 33', Object.keys(env.sandbox.PAGE).length, 33);
+  }
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

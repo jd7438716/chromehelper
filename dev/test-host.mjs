@@ -947,5 +947,82 @@ console.log('\n[6] tab_record（页面内录音，无需授权）');
 }
 
 
+// ── [6b] 录音归因：开录失败码 + 0 字节三向（AC4）──
+console.log('\n[6b] 录音归因：播放失败码 + 0 字节三向（AC4）');
+{
+  const resetRec = () => {
+    state.tabMuted = false;
+    state.tabUpdates.length = 0;
+    state.captureCalls.length = 0;
+    state.recordPrep = null;
+    state.recordProbeSeq = null;
+    state.recordProbeIdx = 0;
+    state.recordStart = null;
+    state.pollSeq = null;
+    state.pollIdx = 0;
+    state.stopCalls = 0;
+    state.calls.length = 0;
+  };
+  const clock = () => {
+    let now = 0;
+    return { now: () => now, sleep: async (ms) => { now += Number(ms) || 0; } };
+  };
+  const DONE0 = () => ({
+    ok: true, state: 'stopped', base64: '', bytes: 0, done: true,
+    mime: 'audio/webm;codecs=opus', currentTime: 60, duration: 60,
+  });
+  /** 跑一次 tab_record，返回抛出的中文（成功则空串） */
+  const run = async (patch) => {
+    const p = patch || {};
+    resetRec();
+    if (Object.prototype.hasOwnProperty.call(p, 'recordStart')) state.recordStart = p.recordStart;
+    state.pollSeq = p.poll || [DONE0()];
+    const t = clock();
+    const { host } = mkHost({ extra: { sleep: t.sleep, now: t.now } });
+    let msg = '';
+    try { await host.tools.find((x) => x.name === 'tab_record').run(p.input || {}); }
+    catch (e) { msg = String((e && e.message) || e); }
+    return msg;
+  };
+  const polls = () => state.calls.filter((c) => c.func === PAGE.recordPoll).length;
+
+  // [6b.1] play() 被拒 → 中文可归因「自动播放」；不轮询；仍释放页面
+  const m1 = await run({ recordStart: { __err: 'autoplay-blocked' } });
+  ok('[6b.1] autoplay-blocked → 中文含「自动播放」+「下一步：」',
+    /自动播放/.test(m1) && m1.indexOf('下一步：') >= 0, m1.slice(0, 70));
+  eq('[6b.1] 开录失败 → 零轮询', polls(), 0);
+  eq('[6b.1] 仍调用 recordStop 释放页面', state.stopCalls, 1);
+
+  // [6b.2] play() 未拒但进度不动 → 与 [6b.1] 不同的可归因文案
+  const m2 = await run({ recordStart: { __err: 'not-playing' } });
+  ok('[6b.2] not-playing → 「没…播」语义且与 [6b.1] 文案不同',
+    /没[^。]*播/.test(m2) && m2 !== m1 && m2.indexOf('下一步：') >= 0, m2.slice(0, 70));
+  eq('[6b.2] 零轮询', polls(), 0);
+  eq('[6b.2] recordStop 1 次', state.stopCalls, 1);
+
+  // [6b.3] 三种 0 字节 → 三句互不相同，且「下一步」各自对应真因
+  const z1 = await run({ recordStart: { ok: true, mime: 'audio/webm', duration: 60 } });
+  const z2 = await run({ recordStart: { ok: true, mime: 'audio/webm', duration: 60, playingConfirmed: true, notBuffered: true } });
+  const z3 = await run({ recordStart: { ok: true, mime: 'audio/webm', duration: 60, playingConfirmed: true } });
+  ok('[6b.3] 三种 0 字节文案互不相同', new Set([z1, z2, z3]).size === 3, String(new Set([z1, z2, z3]).size));
+  ok('[6b.3] 未确认在播 → 下一步指向「点播放」', z1.indexOf('点播放') >= 0, z1.slice(0, 60));
+  ok('[6b.3] 开头未缓冲 → 下一步指向「缓冲」', z2.indexOf('缓冲') >= 0, z2.slice(0, 60));
+  ok('[6b.3] 已确认在播且已缓冲 → 下一步指向「音量」', z3.indexOf('音量') >= 0, z3.slice(0, 60));
+  // [6b.4] 既有 [6]⑦ 的措辞仍成立：三句都保留「没录到声音」
+  ok('[6b.4] 三句 0 字节文案都保留「没录到声音」',
+    [z1, z2, z3].every((m) => m.indexOf('没录到声音') >= 0));
+  ok('[6b.4] 不再出现「可能刚开始就被停止」这一万能话术',
+    [z1, z2, z3].every((m) => m.indexOf('可能刚开始就被停止') < 0));
+
+  // [6b.5] 页面中途消失（page-gone）造成的 0 字节：不得复用三种「没录到声音」原因里的任何一句
+  const z4 = await run({
+    recordStart: { ok: true, mime: 'audio/webm', duration: 60, playingConfirmed: true },
+    poll: [{ ok: false }],
+  });
+  ok('[6b.5] 页面消失 → 中文指向「页面」+「下一步：」，且与三种 0 字节文案互不相同',
+    z4.indexOf('页面') >= 0 && z4.indexOf('下一步：') >= 0
+    && new Set([z1, z2, z3, z4]).size === 4, z4.slice(0, 80));
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);

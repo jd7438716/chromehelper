@@ -108,6 +108,18 @@ requires: [douyin_info, douyin_note, douyin_batch, douyin_collection, douyin_tra
     **实时成本：录 N 秒就等 N 秒**（10 分钟视频 ≈ 10 分钟，单次上限 900 秒）；要求**这个作品页能播**（会自动开始播放、临时解除元素静音，结束后复原 muted / 倍速 / 暂停状态）；音频只在内存里分片回传，不落盘。
   - **`record:false`**：强制不录音（与未传同效，用于显式声明）。
   - **只在用户明确要逐字稿时用**：`douyin_note` 默认 auto **不会**录音（笔记是「顺带带上逐字稿」，不值得实时成本）；批量/合集**一律不录音**。
+- **录音前置三件套（缺一条就可能「录满整片时长却拿到空音频」）**：
+  - ① **选对 `<video>`**：抖音作品页常有一个空占位 `<video>` 排在真播放器前面。判据是 `videoWidth > 0 && readyState >= 2`；扩展已按「真在出画面 → 有可信时长 → 第一个 `<video>`」三级选择，回执里 `videoIndex` / `videoCount` 可核对选中的是不是正在播的那个。
+  - ② **必须已在播**：`video.paused === false` 且进度真的在走。开录前扩展会等 `currentTime` 前进超过 0.5 秒；`play()` 被拒给 `autoplay-blocked`，没被拒但进度不动给 `not-playing` —— 这两种都**不会**创建录音器，也不会返回成功。
+  - ③ **seek 后等缓冲**：`fromStart` 把进度拨回 0 之后，要等到 `seeking` 为假且 `buffered` 覆盖开头至少 1 秒。等不到就降级为「从当前位置录」，回执标 `fromStart:false` / `notBuffered:true`（不冒充从头录）。
+- **0 字节先查 `video.paused === false`**：先确认选的是正在播的那个元素，再判断是「没声」还是「没录上」。可直接在页面控制台跑这段判断（只读，不改页面）：
+  `[...document.querySelectorAll('video')].map((v) => ({ paused: v.paused, t: v.currentTime, rs: v.readyState, w: v.videoWidth }))`
+  —— 有多个元素时挑 `paused:false` 且 `w>0` 的那个；只有一个时至少要 `paused === false`。三种归因分别对应下一步：
+  - `record-unconfirmed`（开录前没确认在播）→ 先在页面上点播放、确认进度在走，再重新录音；
+  - `record-not-buffered`（从头录但开头没缓冲好）→ 等进度能走起来，或手动把进度拨回开头缓冲几秒再录；
+  - `empty`（已确认在播、开头也已缓冲，录音器仍是 0 字节）→ 检查标签页与播放器音量/音轨，仍为空改用直链或字幕。
+- **覆盖率口径（逐字稿可自证）**：工具输出首行会带 `覆盖 00:00–02:39 / 全长 02:49`。`覆盖 / 全长 ≥ 90%` 才算完整；不足时在笔记里标注缺口（哪些时间段没覆盖到），**不得**写「完整」。没有时长来源时只写覆盖段，不编造「全长」。
+- **文件名统一** `<短标题> - <awemeId>.md`（只改本 skill 的命名口径，不动用户已有笔记文件）。
 - **要停用**：⚙ 里勾「清除已保存的 token」再保存（输入框留空是「保留旧值」，不会清掉）。
 - **发什么**：浏览器里已拿到的播放直链 + `lang:"zh"`，`credentials:'omit'`（不带 cookie / 账号）；token 只走请求头，服务端那份在 mf01 `~/douyin-helper/.env`。
 - **留在哪**：转写文本只写进本机 `.md`；扩展不缓存、不上报遥测。

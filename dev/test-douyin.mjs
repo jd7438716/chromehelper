@@ -956,5 +956,71 @@ console.log('\n[18] 完成度写进产物本身：buildNote transcript_segments 
     ['0', '0', '2']);
 }
 
+console.log('\n[19] 逐字稿可自证质量：水印判定 / 覆盖范围 / 覆盖文案（AC5/AC6 纯函数层）');
+{
+  // douyin-1：单段画面水印（RED：改前没有 watermarkOnly）
+  ok('[douyin-1] 单段「字幕by索兰娅」→ 判为疑似水印',
+    D.watermarkOnly([{ start: 0, end: 2, text: '字幕by索兰娅' }]) === true);
+  ok('[douyin-1b] 「字幕：by 某某」→ true', D.watermarkOnly([{ start: 0, end: 2, text: '字幕：by 某某' }]) === true);
+  ok('[douyin-1b] 「@小王 制作」→ true', D.watermarkOnly([{ start: 0, end: 2, text: '@小王 制作' }]) === true);
+
+  // douyin-2：负例（宁漏判，不误杀）
+  const normal22 = [];
+  for (let i = 0; i < 22; i++) normal22.push({ start: i * 10, end: i * 10 + 10, text: '第' + (i + 1) + '段：2D游戏里一条会流的河怎么做出来' });
+  ok('[douyin-2] 22 段正常稿 → false', D.watermarkOnly(normal22) === false);
+  ok('[douyin-2] 单段普通短句「录音转写」→ false', D.watermarkOnly([{ start: 0, end: 3, text: '录音转写' }]) === false);
+  ok('[douyin-2] 单段 30 字长句（含「字幕」但不匹配样式）→ false',
+    D.watermarkOnly([{ start: 0, end: 3, text: '这段字幕由热心网友人工听写整理可能有错漏请以原视频为准' }]) === false);
+  ok('[douyin-2] 单段短句含「字幕」但不是「字幕by」样式 → false（窄正则）',
+    D.watermarkOnly([{ start: 0, end: 3, text: '字幕组翻译可能有误' }]) === false);
+  ok('[douyin-2] 非数组 / 空数组 → false', D.watermarkOnly(null) === false && D.watermarkOnly([]) === false);
+  ok('[douyin-2] 两段里有一段像水印 → 段数不是 1，不判水印',
+    D.watermarkOnly([{ text: '字幕by索兰娅' }, { text: '正常内容' }]) === false);
+
+  // douyin-3：覆盖范围字段形状
+  eq('[douyin-3] T1 形状（缺 text 也算）：三键齐全',
+    Object.keys(D.transcriptCoverage([{ start: 0, end: 159 }], 169)), ['fromSec', 'toSec', 'durationSec']);
+  eq('[douyin-3] 无分段 → null', D.transcriptCoverage([], 169), null);
+  eq('[douyin-3] 非数组 → null', D.transcriptCoverage(null, 169), null);
+  ok('[douyin-3] 无时长 → 键里没有 durationSec',
+    !('durationSec' in D.transcriptCoverage([{ start: 0, end: 159, text: 'x' }])));
+  eq('[douyin-3] toSec 夹到 durationSec',
+    D.transcriptCoverage([{ start: 0, end: 200, text: 'x' }], 169), { fromSec: 0, toSec: 169, durationSec: 169 });
+  eq('[douyin-3] 乱序分段也不 throw（取真实最晚结束）',
+    D.transcriptCoverage([{ start: 10, end: 20, text: 'b' }, { start: 0, end: 5, text: 'a' }], 60),
+    { fromSec: 0, toSec: 20, durationSec: 60 });
+  ok('[douyin-3] 22 段正常稿能算出覆盖（fromSec 0，不进 null 分支）',
+    D.transcriptCoverage(normal22, 220).fromSec === 0);
+
+  // douyin-4：覆盖文案（en dash，逐字符）
+  eq('[douyin-4] 有全长 → 覆盖 + 全长',
+    D.coverageText({ fromSec: 0, toSec: 159, durationSec: 169 }), '覆盖 00:00–02:39 / 全长 02:49');
+  eq('[douyin-4] 缺全长 → 只给覆盖段',
+    D.coverageText({ fromSec: 0, toSec: 159 }), '覆盖 00:00–02:39');
+  eq('[douyin-4] 空 → 空串', D.coverageText(null), '');
+  eq('[douyin-4] 非法数值 → 空串（不编造时间）', D.coverageText({ fromSec: NaN, toSec: 5 }), '');
+
+  // douyin-6（verify V3）：单段水印 → 笔记三处同口径（frontmatter / 正文 / 段数 / 完成度）
+  const wmInfo = D.normalizeInfo({ aweme_id: '7300000000000000002', desc: '水印样片' });
+  const wmTr = { requested: true, ok: true, language: 'zh', segments: [{ start: 0, end: 2, text: '字幕by索兰娅' }] };
+  const wmMd = D.buildNote(wmInfo, [], { fetchedAt: '2026-12-13', transcript: wmTr, transcriptSegments: 0 });
+  ok('[douyin-6] 水印笔记不得写 transcript: true',
+    wmMd.indexOf('transcript: true') < 0 && wmMd.indexOf('transcript: false') >= 0);
+  ok('[douyin-6] 水印笔记正文显式写「疑似仅识别到画面水印」', wmMd.indexOf('疑似仅识别到画面水印') >= 0);
+  ok('[douyin-6] 水印笔记正文不写 [00:00] 水印分段行', wmMd.indexOf('[00:00] 字幕by索兰娅') < 0);
+  eq('[douyin-6] 水印笔记 transcript_segments 为 0', /^transcript_segments: (\d+)$/m.exec(wmMd)[1], '0');
+  eq('[douyin-6] 水印笔记 transcriptSegments === 0', D.transcriptSegments(wmMd), 0);
+  ok('[douyin-6] 水印笔记 noteCompleteness 判不完整（不得被复用为完整稿）', D.noteCompleteness(wmMd).ok === false);
+  eq('[douyin-6] 旧版水印笔记（正文仍有 [00:00] 水印行）也数 0 段',
+    D.transcriptSegments('---\ntype: "video"\n---\n\n## 逐字稿\n\n[00:00] 字幕by索兰娅\n'), 0);
+  // 反向：非水印单段仍按 1 段处理（不误杀）
+  const oneSegMd = D.buildNote(wmInfo, [], {
+    fetchedAt: '2026-12-13',
+    transcript: { requested: true, ok: true, language: 'zh', segments: [{ start: 0, end: 3, text: '录音转写' }] },
+  });
+  ok('[douyin-6] 非水印单段仍写 transcript: true', oneSegMd.indexOf('transcript: true') >= 0);
+  eq('[douyin-6] 非水印单段段数仍 1', D.transcriptSegments(oneSegMd), 1);
+}
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`);
 process.exit(fail ? 1 : 0);
