@@ -569,8 +569,8 @@ console.log('\n[7] 宿主层：工具注册 / 短链 / 身份 / 转写 / OCR / �
     eq('bili_info required 为空', info.required, []);
     const note = loadHost().tool('bili_note').input_schema;
     eq('bili_note required 为空', note.required, []);
-    eq('bili_note 7 个属性', Object.keys(note.properties).sort(),
-      ['comments', 'ocr', 'ocrMaxFrames', 'p', 'saveNote', 'transcript', 'transcriptMaxWaitSec', 'url'].sort());
+    eq('bili_note 9 个属性（含目录 folder）', Object.keys(note.properties).sort(),
+      ['comments', 'folder', 'ocr', 'ocrMaxFrames', 'p', 'saveNote', 'transcript', 'transcriptMaxWaitSec', 'url'].sort());
     eq('transcript / ocr / saveNote 是 boolean',
       [note.properties.transcript.type, note.properties.ocr.type, note.properties.saveNote.type],
       ['boolean', 'boolean', 'boolean']);

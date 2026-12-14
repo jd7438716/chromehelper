@@ -39,11 +39,11 @@ if (!N) throw new Error('lib/notes.js 没挂载 g.NOTES');
 console.log('\n[1] normalizeMeta（缺省 / 规范化 / tags 去空）');
 {
   const m = N.normalizeMeta({});
-  eq('缺省值', [m.title, m.author, m.url, m.awemeId, m.type, m.createdAt, m.bytes], ['', '', '', '', '', 0, 0]);
+  eq('缺省值', [m.title, m.author, m.url, m.awemeId, m.type, m.folder, m.createdAt, m.bytes], ['', '', '', '', '', '', 0, 0]);
   ok('tags 缺省是空数组', Array.isArray(m.tags) && m.tags.length === 0);
   ok('不返回 id/filename/size/content', ['id', 'filename', 'size', 'content'].every((k) => !(k in m)));
-  const m2 = N.normalizeMeta({ title: 'T', author: 'A', url: 'u', awemeId: '123', tags: [' x ', '', ' y ', null], type: 'video', createdAt: 5, bytes: 9 });
-  eq('字符串字段原样', [m2.title, m2.author, m2.url, m2.awemeId, m2.type], ['T', 'A', 'u', '123', 'video']);
+  const m2 = N.normalizeMeta({ title: 'T', author: 'A', url: 'u', awemeId: '123', tags: [' x ', '', ' y ', null], type: 'video', folder: '视频笔记/抖音/2026-12-14', createdAt: 5, bytes: 9 });
+  eq('字符串字段原样', [m2.title, m2.author, m2.url, m2.awemeId, m2.type, m2.folder], ['T', 'A', 'u', '123', 'video', '视频笔记/抖音/2026-12-14']);
   eq('tags trim 去空', m2.tags, ['x', 'y']);
   eq('createdAt / bytes 数值', [m2.createdAt, m2.bytes], [5, 9]);
   ok('tags 非数组按 []', N.normalizeMeta({ tags: 'x' }).tags.length === 0);
@@ -67,6 +67,14 @@ console.log('\n[2] searchNotes（四字段 / 大小写 / 空查询 / 无命中 /
   eq('无命中', N.searchNotes(list, 'zzz'), []);
   eq('非数组', N.searchNotes(null, 'x'), []);
   eq('首尾空白不算查询词', N.searchNotes(list, '   ').length, 2);
+  eq('目录匹配', N.searchNotes([
+    { id: 'c', title: 'C', folder: '视频笔记/Rust 学习' },
+    { id: 'd', title: 'D', folder: '视频笔记/抖音/2026-12-14' },
+  ], 'rust').map((e) => e.id), ['c']);
+  eq('目录匹配（日期段）', N.searchNotes([
+    { id: 'c', title: 'C', folder: '视频笔记/Rust 学习' },
+    { id: 'd', title: 'D', folder: '视频笔记/抖音/2026-12-14' },
+  ], '2026-12-14').map((e) => e.id), ['d']);
 }
 
 // ═════════════ [3] sortNotes ═════════════
@@ -116,6 +124,8 @@ console.log('\n[5] entryFrom（id / size / bytes / 字段合并 / 无 meta）');
   ok('content 非字符串归一为空串', N.entryFrom('a.md', null).content === '');
   const omitted = N.entryFrom('a.md', '', { contentOmitted: true });
   ok('显式 contentOmitted:true 透传（超 5MB 降级）', omitted.contentOmitted === true && omitted.content === '');
+  ok('folder 透传到条目', N.entryFrom('a.md', 'x', { folder: '视频笔记/抖音/2026-12-14' }).folder === '视频笔记/抖音/2026-12-14');
+  ok('无 meta 时 folder 为空串', N.entryFrom('a.md', 'x').folder === '');
 
   // AC1 双形态：module.exports 与 g.NOTES 同一套函数
   const require = createRequire(import.meta.url);
@@ -207,7 +217,11 @@ function makeStoreStub(rows) {
   const store = makeStoreStub([]);
   store.put = async (e) => { order.push('put'); puts.push(e); };
   full.NOTES_STORE = store;
-  const host = full.CHROME_HOST.makeHost({ saveNote: (t, f, m) => { order.push('save'); saves.push({ t, f, m }); } });
+  const FIXED_NOW = Date.UTC(2026, 11, 14, 12, 0, 0); // 东八区 2026-12-14 20:00
+  const host = full.CHROME_HOST.makeHost({
+    now: () => FIXED_NOW,
+    saveNote: (t, f, m) => { order.push('save'); saves.push({ t, f, m }); },
+  });
 
   const tool = (n) => host.tools.find((t) => t.name === n);
   ok('[7] 载入两库后 save_note 与 note_* 并存',
@@ -221,6 +235,45 @@ function makeStoreStub(rows) {
   eq('[7] 入库 id（filename 派生）', puts[0].id, full.NOTES.sanitizeId('a.md'));
   eq('[7] 入库元信息（去 .md 标题 / generic / createdAt）', [puts[0].title, puts[0].type], ['a', 'generic']);
   ok('[7] createdAt 由 nowFn 注入', puts[0].createdAt > 0);
+  eq('[7] 默认目录 = 视频笔记/通用/<东八区日期>', saves[0].m && saves[0].m.folder, '视频笔记/通用/2026-12-14');
+  eq('[7] 入库 folder 与下载 meta 一致', puts[0].folder, '视频笔记/通用/2026-12-14');
+}
+{
+  // save_note：folder 主题目录 / source 默认平台目录 / 清洗与拒绝（2026-12-14）
+  const full = await loadSandbox(['lib/douyin.js', 'lib/notes.js', 'lib/notes-store.js', 'lib/host-chrome.js'], HOST_ENV);
+  const store = makeStoreStub([]);
+  full.NOTES_STORE = store;
+  const saved = [];
+  const host = full.CHROME_HOST.makeHost({
+    now: () => Date.UTC(2026, 11, 14, 12, 0, 0),
+    saveNote: (t, f, m) => saved.push(m),
+  });
+  const save = host.tools.find((t) => t.name === 'save_note');
+  const run = (input) => save.run(Object.assign({ filename: 'n.md', content: 'x' }, input));
+
+  await run({ folder: 'Rust 学习' });
+  eq('[7] folder 主题目录', saved[saved.length - 1].folder, '视频笔记/Rust 学习');
+  await run({ folder: '视频笔记/抖音/2026-12-14' });
+  eq('[7] folder 带根前缀不重复', saved[saved.length - 1].folder, '视频笔记/抖音/2026-12-14');
+  await run({ folder: '../../etc' });
+  eq('[7] folder 路径穿越不逃出（只保留 etc）', saved[saved.length - 1].folder, '视频笔记/etc');
+  await run({ source: 'YouTube' });
+  eq('[7] source 决定默认平台目录（大小写不敏感）', saved[saved.length - 1].folder, '视频笔记/YouTube/2026-12-14');
+  await run({ source: 'bilibili' });
+  eq('[7] source=bilibili → 视频笔记/B站/<日期>', saved[saved.length - 1].folder, '视频笔记/B站/2026-12-14');
+  await run({ source: 'douyin', folder: '主题' });
+  eq('[7] 同时给 source 与 folder 时 folder 优先', saved[saved.length - 1].folder, '视频笔记/主题');
+
+  let badFolder = '';
+  try { await run({ folder: '///' }); } catch (e) { badFolder = e.message; }
+  ok('[7] 清洗后为空的 folder → 中文报错', /folder 不合法/.test(badFolder), badFolder);
+  let badSource = '';
+  try { await run({ source: 'tiktok' }); } catch (e) { badSource = e.message; }
+  ok('[7] 未知 source → 中文报错', /source 只能是/.test(badSource), badSource);
+  const before = saved.length;
+  let badNoSave = '';
+  try { await run({ folder: '///' }); } catch (e) { badNoSave = e.message; }
+  eq('[7] 非法 folder 不触发下载', saved.length, before);
 }
 {
   // 入库失败：下载仍发生，结果行带中文原因
@@ -272,8 +325,8 @@ function makeStoreStub(rows) {
   // note_list / note_get / note_delete
   const full = await loadSandbox(['lib/douyin.js', 'lib/notes.js', 'lib/notes-store.js', 'lib/host-chrome.js'], HOST_ENV);
   const rows = [
-    { id: 'n1', title: '番茄学习法', author: '张三', createdAt: 1700000000000, bytes: 2048, size: 1000, tags: ['学习'], content: 'x'.repeat(17000) },
-    { id: 'n2', title: 'DeepSeek 笔记', author: '李四', createdAt: 1600000000000, bytes: 300, size: 300, tags: [], content: '短正文' },
+    { id: 'n1', title: '番茄学习法', author: '张三', createdAt: 1700000000000, bytes: 2048, size: 1000, tags: ['学习'], folder: '视频笔记/抖音/2026-12-14', content: 'x'.repeat(17000) },
+    { id: 'n2', title: 'DeepSeek 笔记', author: '李四', createdAt: 1600000000000, bytes: 300, size: 300, tags: [], folder: '视频笔记/通用/2026-12-13', content: '短正文' },
   ];
   const store = makeStoreStub(rows);
   full.NOTES_STORE = store;
@@ -285,7 +338,10 @@ function makeStoreStub(rows) {
   ok('[7] note_list 作者', listed.indexOf('张三') >= 0);
   ok('[7] note_list 可复制 id', listed.indexOf('[n1]') >= 0);
   ok('[7] note_list 大小', listed.indexOf('大小：2.0 KB') >= 0);
+  ok('[7] note_list 显示目录', listed.indexOf('目录：视频笔记/抖音/2026-12-14') >= 0);
   ok('[7] note_list newest 排序', listed.indexOf('[n1]') < listed.indexOf('[n2]'));
+  const byFolder = await tool('note_list').run({ query: '通用/2026-12-13' });
+  ok('[7] note_list 可按目录搜索', byFolder.indexOf('[n2]') >= 0 && byFolder.indexOf('[n1]') < 0);
   const limited = await tool('note_list').run({ limit: 1 });
   ok('[7] note_list limit 生效', limited.indexOf('[n1]') >= 0 && limited.indexOf('[n2]') < 0 && limited.indexOf('还有 1 条') >= 0);
   const searched = await tool('note_list').run({ query: '李四' });
@@ -295,6 +351,7 @@ function makeStoreStub(rows) {
 
   const got = await tool('note_get').run({ id: 'n1' });
   ok('[7] note_get 头 + 续读提示', got.indexOf('共 17000 字') >= 0 && got.indexOf('本段 0–8000') >= 0 && got.indexOf('继续传 offset=8000') >= 0);
+  ok('[7] note_get 头含目录', got.indexOf('目录：视频笔记/抖音/2026-12-14') >= 0);
   ok('[7] note_get 每段 ≤8000 字', got.indexOf('x'.repeat(8000)) >= 0 && got.indexOf('x'.repeat(8001)) < 0);
   const got2 = await tool('note_get').run({ id: 'n1', offset: 8000 });
   ok('[7] note_get offset 分段', got2.indexOf('本段 8000–16000') >= 0);

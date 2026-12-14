@@ -28,7 +28,7 @@ requires: [bili_info, bili_note, bili_transcript, bili_ocr, bili_batch, save_not
    5. **易错点**：视频里点名的坑，以及「看起来一样但结果不同」的地方。
    6. **自测题**：2–3 题，答案折叠 —— `<details><summary>答案</summary>` … `</details>`。
    7. **时间锚点索引**：`[mm:ss]` ↔ 小节标题，方便回看原视频。
-3. **落盘**：`save_note({ filename, content })`；`filename` 建议 `<短标题> - 学习笔记.md`；`folder` 会被忽略（浏览器下载不能建目录）。
+3. **落盘**：`save_note({ filename, content, source: "bilibili", folder? })`；`filename` 建议 `<短标题> - 学习笔记.md`；`source: "bilibili"` 让默认目录是 `视频笔记/B站/<日期>/`；用户指定「存到某主题 / 项目 / 批次」时把主题名传 `folder`（如「Rust 学习」→ `视频笔记/Rust 学习/`）。只传主题，不要传磁盘路径。
 4. **原样例外**：只有用户说「原样 / 不要重构 / 只要素材 / 直接给 md」时，才跳过重构、直接交付 `bili_note` 的原始 md。
 5. **降级**：逐字稿或画面文字取不到时，学习笔记**仍然产出**，缺失部分显式标注（如「逐字稿未取到：<原因>，本节依据简介与评论」）；不得把简介 / 评论当逐字稿编造，不得说「视频没有内容」。
 

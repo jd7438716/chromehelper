@@ -46,7 +46,7 @@ requires: [douyin_info, douyin_note, douyin_batch, douyin_collection, douyin_tra
    5. **易错点**：视频里点名的坑，以及「看起来一样但结果不同」的地方。
    6. **自测题**：2–3 题，答案折叠 —— `<details><summary>答案</summary>` … `</details>`。
    7. **时间锚点索引**：`[mm:ss]` ↔ 小节标题，方便回看原视频。
-3. **落盘**：`save_note({ filename, content })`；`filename` 建议 `<短标题> - 学习笔记.md`；`folder` 会被忽略（浏览器下载不能建目录）。
+3. **落盘**：`save_note({ filename, content, source: "douyin", folder? })`；`filename` 建议 `<短标题> - 学习笔记.md`；`source: "douyin"` 让默认目录是 `视频笔记/抖音/<日期>/`；用户指定「存到某主题 / 项目 / 批次」时把主题名传 `folder`（如「Rust 学习」→ `视频笔记/Rust 学习/`）。只传主题，不要传磁盘路径。
 4. **原样例外**：只有用户说「原样 / 不要重构 / 只要素材 / 直接给 md」时，才跳过重构、直接交付 `douyin_note` 的原始 md。
 5. **降级**：逐字稿或画面文字取不到时，**学习笔记仍然产出**，缺失部分显式标注（如「逐字稿未取到：<原因>，本节依据文案与评论」）。
    **不得**把文案/评论当逐字稿编造；**不得**说"视频没有内容"。
@@ -257,6 +257,6 @@ requires: [douyin_info, douyin_note, douyin_batch, douyin_collection, douyin_tra
 - 合集批量：默认不限量（跑完整列表）、按作品 id 全局去重、单条失败不中断、可断点续跑；只有在用户明确要「批量 / 合集」时才用 `douyin_collection`，不要拿它去刷单个作品。
 - 笔记里的数据是页面显示的值（点赞/评论/收藏/分享/播放），不要换算成别的口径，也不要把评论数当成"已读到几条"。
 - 图文作品只输出图片 URL 列表，不做本地图片 OCR；要看画面里的文字用 `douyin_ocr`（走你配置的后端；`douyin_note` 里默认 auto 走同一条链路），也不要假装看到了图片内容。
-- 图片不下载、不上传（没有 `downloads` 权限，也不会批量弹窗）；只把 URL 写进笔记（`embedImages` 是用户显式开启时的本地 base64 内嵌，仍不上传）。
+- 图片不下载、不上传（`downloads` 权限只用于给 .md 笔记建目录，图片不会批量弹窗）；只把 URL 写进笔记（`embedImages` 是用户显式开启时的本地 base64 内嵌，仍不上传）。
 - 学习笔记必须**重构**（按七段骨架），不得把逐字稿原样贴成笔记；不得编造视频里没有的步骤/参数/结论。
 - 图片内嵌是用户显式选择：**不要默认开** `embedImages`，也不要在用户没要时把笔记撑成几 MB。

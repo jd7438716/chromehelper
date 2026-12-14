@@ -618,7 +618,7 @@ console.log('[11] douyin_info：auto 未配置给提醒 / auto 已配置给逐�
 /* ── [12] save_note：文件名清洗 / 体积 / 宿主不支持（AC1）────────────────────── */
 console.log('[12] save_note：正常保存 / 路径穿越 / 体积上限 / 无宿主回调');
 {
-  // std: STD-005 | OWASP ASVS 4.0.3 V5/V12 | basename + 非法字符 + `..`→`.` + 空名拒绝；不建目录
+  // std: STD-005 | OWASP ASVS 4.0.3 V5/V12 | 文件名只取 basename + 非法字符 + `..`→`.` + 空名拒绝；目录由 folder 单独清洗
   const env = loadHost();
   const r = await runTool(env, 'save_note', { filename: '甲 - 学习笔记.md', content: '# 标题\n正文' });
   ok('正常保存不抛错', r.ok === true, r.ok ? '' : r.msg);
@@ -642,9 +642,14 @@ console.log('[12] save_note：正常保存 / 路径穿越 / 体积上限 / 无�
   const envCtl = loadHost();
   await runTool(envCtl, 'save_note', { filename: 'a\u0000\u001fb.md', content: 'x' });
   eq('控制字符删除', envCtl.state.notes[0] && envCtl.state.notes[0].name, 'ab.md');
-  const envFolder = loadHost();
+  const envFolder = loadHost({
+    saveNote: (text, name, meta) => {
+      envFolder.state.notes.push({ text, name, folder: meta && meta.folder });
+    },
+  });
   await runTool(envFolder, 'save_note', { filename: 'n.md', content: 'x', folder: '学习笔记/抖音' });
-  eq('folder 忽略（不进文件名、不建目录）', envFolder.state.notes[0] && envFolder.state.notes[0].name, 'n.md');
+  eq('folder 生效（名字仍取 basename，目录是 视频笔记/<主题>）', envFolder.state.notes[0],
+    { text: 'x', name: 'n.md', folder: '视频笔记/学习笔记/抖音' });
 
   // 空内容允许（空笔记也落盘）；空文件名 / 全非法字符拒绝
   const envEmpty = loadHost();

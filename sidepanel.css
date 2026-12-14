@@ -393,6 +393,7 @@ button.ghost:hover { background: var(--bg-sunken); }
 .note-row.sel { background: var(--bg-sunken); }
 .note-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .note-row .note-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-row .note-folder { font-size: 11px; color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-row .note-meta { font-size: 11.5px; color: var(--fg-dim); }
 .note-row .note-src { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .note-row .note-badge {
