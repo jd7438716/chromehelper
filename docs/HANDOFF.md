@@ -1,4 +1,4 @@
-# 交接文档（HANDOFF）
+﻿# 交接文档（HANDOFF）
 
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
@@ -359,6 +359,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 播放器**不初始化**（`<video>.readyState=0`、`duration=NaN`、title 空；不是被重定向到精选流——此前一次误判已更正）。
 激活该页后约 2.5s 就绪；被其它标签挤回后台后**音频仍继续出**，3 秒窗口内录制正常。
 因此录音路径统一加 `ensureVideoPlayable`：`recordProbe` 报 `hasVideo && duration===0` 时 `chrome.tabs.update({active:true})` 等就绪（16 轮 × 500ms 双保险），
+激活走**全局串行队列**（`playableQueue`）——多个任务同时激活会互相把对方挤回隐藏，谁都等不到 duration>0；
 抓数据路径（`pickDouyinTab` 不带 opts）不激活，避免抢焦点。真机验证脚本：`dev/probe-attach-record.mjs`（attach 现有 Chrome，只开/关自己的标签）。
 
 
