@@ -195,17 +195,19 @@ console.log('\n[1] 动作分级 classify');
 function mkHost(over = {}) {
   const log = [];
   let approvals = 0;
+  const metas = [];
   const host = CHROME_HOST.makeHost({
     getSiteRule: over.rule ? () => over.rule : () => 'ask',
     getTier: () => over.tier || 'standard',
-    requestApproval: async () => {
+    requestApproval: async (toolUse, meta) => {
       approvals++;
+      metas.push(meta || {});
       return over.approve !== false;
     },
     onLog: (e) => log.push(e),
     ...over.extra,
   });
-  return { host, log, approvals: () => approvals };
+  return { host, log, approvals: () => approvals, metas };
 }
 const META = (patch) => { state.meta = { found: true, tag: 'button', isSubmit: false, isPayment: false, isPassword: false, ...patch }; };
 
@@ -331,6 +333,51 @@ console.log('\n[2] 审批门禁 authorize');
   const { host, approvals } = mkHost({ tier: 'strict' });
   const r = await host.authorize({ name: 'browser_mouse', input: { action: 'right_click', id: 'e1_1_1' } });
   ok('右键/中键/长按本身不弹审批（后续 click 才拦）', r === true && approvals() === 0);
+}
+
+// 页面脚本执行（devtools_eval）：档位语义与「提交类」一致（2026-12-14 修：以前无条件弹卡）
+{
+  const { host, approvals } = mkHost({ tier: 'auto' });
+  const r = await host.authorize({ name: 'devtools_eval', input: { expression: 'document.title' } });
+  ok('devtools_eval + 自动档：不弹卡直接放行', r.allow === true && approvals() === 0 && /自动档放行/.test(r.note), r.note);
+}
+{
+  const { host, approvals } = mkHost({ tier: 'standard', rule: 'allow' });
+  const r = await host.authorize({ name: 'devtools_eval', input: { expression: 'document.title' } });
+  ok('devtools_eval + 标准档 + 站点放行：不弹卡', r.allow === true && approvals() === 0 && /站点规则放行/.test(r.note), r.note);
+}
+{
+  const { host, approvals, metas } = mkHost({ tier: 'strict' });
+  const r = await host.authorize({ name: 'devtools_eval', input: { expression: 'document.querySelectorAll("a").length' } });
+  ok('devtools_eval + 严格档：必须确认', approvals() === 1 && r.allow === true && /用户已确认/.test(r.note), r.note);
+  ok('确认卡片带得出「在执行什么」（tag=页面脚本 + 表达式摘要）',
+    metas[0] && metas[0].tag === '页面脚本' && /querySelectorAll/.test(String(metas[0].label)),
+    JSON.stringify(metas[0]));
+  ok('确认卡片写明类型（在页面里执行脚本）', metas[0] && metas[0].reason === '在页面里执行脚本', JSON.stringify(metas[0] && metas[0].reason));
+}
+{
+  const { host, approvals } = mkHost({ tier: 'standard', rule: 'ask', approve: false });
+  const r = await host.authorize({ name: 'devtools_eval', input: { expression: 'location.href' } });
+  ok('devtools_eval + 标准档未放行 + 用户拒绝 → 不放行', r.allow === false && approvals() === 1 && /用户拒绝/.test(r.note), r.note);
+}
+{
+  const { host, approvals } = mkHost({ tier: 'auto', rule: 'block' });
+  const r = await host.authorize({ name: 'devtools_eval', input: { expression: '1' } });
+  ok('devtools_eval + 站点规则禁止：自动档也拦（不弹卡）', r.allow === false && approvals() === 0 && /禁止/.test(r.note), r.note);
+}
+// 页面同源接口提交（page_request 非 GET）：确认卡片同样要写清目标是哪个接口
+{
+  const { host, approvals, metas } = mkHost({ tier: 'strict' });
+  const r = await host.authorize({ name: 'page_request', input: { method: 'POST', url: '/aweme/v1/web/aweme/detail/' } });
+  ok('page_request POST + 严格档：必须确认', approvals() === 1 && r.allow === true, r.note);
+  ok('接口卡片带得出「提交的是什么」（tag=接口 + 方法与路径）',
+    metas[0] && metas[0].tag === '接口' && /POST \/aweme/.test(String(metas[0].label)),
+    JSON.stringify(metas[0]));
+}
+{
+  const { host, approvals } = mkHost({ tier: 'auto' });
+  const r = await host.authorize({ name: 'page_request', input: { method: 'POST', url: '/x' } });
+  ok('page_request POST + 自动档：不弹卡（既有行为不回归）', r.allow === true && approvals() === 0, r.note);
 }
 
 // ── [3] callTab 的错误还原 ──

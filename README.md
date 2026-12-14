@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 # DeepSeek 浏览器助手
 
@@ -57,7 +57,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | **抖音转笔记** | 单个抖音作品的文案 / 话题 / 数据 / 图文作品图片链接 / 封面 / 公开评论 → Obsidian 风格 `.md`；笔记带 `cover` 与 `image_count`、正文 `## 图片`（`![图片 N](url)` / `![封面](url)` / `（页面未提供图片）`）；**配了后端时默认自动带逐字稿与画面文字**（`transcript` / `ocr` 不传 = auto；没配 token 就不请求并在笔记正文各写一行提醒），要原样素材传 `false`；图片只写 URL、不下载、不做本地 OCR，只接受抖音 CDN 域名、外域丢弃（`embedImages:true` 时才本地转 base64 内嵌，见下）；评论默认 30 条（可到 50）、每条含作者/正文/点赞/时间；只读、一次一个视频、不传 cookie、不批量遍历主页；**身份校验失败会报错，不会交付别的作品**；作者排除站点导航（`/user/self` 的「我的」）、统计来自页面 DOM（限域在作品信息区/动作栏，逐项判定，解析不到写「未取到」而不是 0）、标题为去话题短标题（≤60，完整原文仍在正文；整条文案只有话题时回落原文、可能保留 `#`）、评论只保留正文（嵌套回复标 `isReply`，普通评论的 `@提及` 不当页面前缀删掉） |
 | **抖音收藏夹 / 合集批量** | 收藏夹 / 合集 / 主页作品列表页 → **一个**合集 Markdown（目录 + 未完成小节）；默认不限量（`limit` 0 / 省略 = 不限，上限 500），按作品 id 全局去重（跨收藏夹/跨合集/跨次），串行 + 间隔 ≥1.5s，单条失败不中断，连续 3 条或风控/登录即停；进度与去重索引本地保存、可断点续跑（`reset` 清进度 / `forgetSeen` 清去重索引）；**合集默认不 OCR**（只出清单 + 每条小节），要每条画面文字才传 `ocr:true`（成本 × 条数）；只读、会滚动列表加载更多 |
 | **抖音多链接批量** | 一次贴多个单作品链接 → **一份**系列笔记（目录 + 每条小节 + 未完成小节）；串行 + 间隔 ≥1.5s、按 awemeId 批内去重、断点续跑、单条失败不中断；**重跑前先 `plan:true`** 拿「可复用 / 需重取」清单给用户看，再问「复用还是重取」；`reuse` 未传 = auto（有**完整**旧笔记就直接用，不取数、不转写，只读本机笔记库），`false` 全部重取；**摘要第 2 行固定是「完成度」**（完整 / 缺逐字稿 / 图文 / 失败；断点复跑同样要报），「已保存 N 个文件」不等于完成——skill 与系统提示都写明：有缺失时不许说「全部完成」 |
-| **抖音逐字稿** | `douyin_transcript`：浏览器把播放直链发给你配置的抖音助手后端转写，2s 轮询返回带 `[mm:ss]` 的分段文本（约 30 秒 / 4 分钟视频）；直链取不到时**自动兜底**：页面内同源调 `/aweme/v1/web/aweme/detail/` 取 `play_addr`（输出标来源 `detail-api`），仍取不到可传 `record:true` **录页面声音 → `/v1/upload`** 转写（**从视频开头录**，实时 ≈ 视频时长，默认关）；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**（未传：设置里配了 token 就自动带；没配就不请求后端、笔记照常产出并提醒「未配置抖音助手后端」），`false` 强制关、`true` 强制开；后端地址默认 `https://douyin-helper.xiaozhai.dev`，需要先在 ⚙ 填 token，未配置/401/429/5xx/超时/没拿到播放地址/0 段全部中文可归因，失败时文案笔记照常产出 |
+| **抖音逐字稿** | `douyin_transcript`：浏览器把播放直链发给你配置的抖音助手后端转写，2s 轮询返回带 `[mm:ss]` 的分段文本（约 30 秒 / 4 分钟视频）；直链取不到时**自动兜底**：页面内同源调 `/aweme/v1/web/aweme/detail/` 取 `play_addr`（输出标来源 `detail-api`），仍取不到可传 `record:true` **录页面声音 → `/v1/upload`** 转写（**从视频开头录**，实时 ≈ 视频时长，默认关；**后台新开的作品页不加载播放器**（`duration=0`），录音前会自动把它激活一次等就绪、录时再静音，焦点会闪一下；`maxSeconds` 不传 = 按视频时长、最长 **18000（5 小时）**（长播客一次录完）；录音转写的轮询预算按音频长度伸缩（1× 实时，最长 18000s），输出首行带「覆盖 … / 全长 …」，**缺尾 > 10s 会直接写「完整性：缺尾 mm:ss（…）· 建议重转写」**，不再把半截稿当整段成功）；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**（未传：设置里配了 token 就自动带；没配就不请求后端、笔记照常产出并提醒「未配置抖音助手后端」），`false` 强制关、`true` 强制开；后端地址默认 `https://douyin-helper.xiaozhai.dev`，需要先在 ⚙ 填 token，未配置/401/429/5xx/超时/没拿到播放地址/0 段全部中文可归因，失败时文案笔记照常产出 |
 | **抖音画面 OCR** | `douyin_ocr`（或 `douyin_note({ocr:true})`）：把播放直链发给同一个后端抽帧识别**画面文字**，返回 `[mm:ss]` 分段 + 关键截图地址（约 4 分钟 40 帧、10–20 秒）；**默认 auto**（配了后端 token 就自动带；没配就不请求、笔记正文写「画面文字：未配置后端，本次未生成」），`ocr:false` 可强制关；截图是后端 `/assets/` 的公开只读地址（只列 URL，不下载、不转存），笔记最多列 20 张；404（未部署）/401/429/5xx/超时全部中文可归因，失败时文案笔记照常产出 |
 | **抖音学习笔记（默认交付）** | 默认就按七段骨架（一句话结论 / 概念卡 / 操作步骤 / 原理与公式 / 易错点 / 自测题 / 时间锚点索引）**重构** → `save_note({filename, content})` 落盘：`douyin_note({ comments: 30 })`（逐字稿/OCR auto）取原料后重构；只有用户说「原样 / 不要重构 / 只要素材」才直接交付原始 md。skill 明写两条禁令：不贴逐字稿原文、不编造视频没讲的步骤。图片可选 base64 内嵌（`douyin_note({embedImages:true})`，离线可看，4MB 上限） |
 | **B 站转笔记** | 单个 B 站视频作品 → Obsidian 风格 `.md`（frontmatter + 简介 / 数据 / 评论 + 可选 `## 逐字稿` / `## 画面文字` / `## 截图`）；**没有字幕接口（需 wbi 签名），统一走后端 ASR**：浏览器把播放直链 + `Referer` 发给同一个后端，约 30 秒 / 4 分钟视频；`transcript` / `ocr` 默认 auto（配了 token 才请求，没配就零外发 + 正文提醒）；文件名 `<标题> - <bvid>.md`，多 P 单页用 `?p=`（标题带 part），整条批量见 `bili_batch`；只读、一次一个作品；**身份不符（页面 BV ≠ 请求 BV）不落盘、不交付**；番剧 / 课程不支持 |
@@ -173,7 +173,7 @@ docs/                         开发环境说明、交接文档
 | `source_read` | 只读读取扩展自身源码（`lib/`、`skills/` 或几个根文件），按 `offset` / `limit` 分段；不用用户贴源码 |
 | `devtools_net` | 【开发者模式】读最近网络请求与响应体（`urlPattern` 正则过滤，`limit` 1–20）；**默认先接管再重载当前页，捕获页面自己发出的请求**（`reload:false` 只看接管之后）；失败请求显示 `HTTP 失败` + `errorText` |
 | `devtools_console` | 【开发者模式】读控制台输出与未捕获异常（最近 N 条，可按 `level` 过滤）；**需先接管**（调用时开始监听，之前的日志不可见） |
-| `devtools_eval` | 【开发者模式】在页面上下文执行表达式（每次执行都请求人工确认） |
+| `devtools_eval` | 【开发者模式】在页面上下文执行表达式；**按权限档位走**：严格每次确认 / 标准看站点规则 / 自动直接放行，站点「禁止」一律拒绝（确认卡会显示要执行的表达式） |
 | `devtools_shot` | 【开发者模式】整页 / 可视区截图，默认保存 PNG |
 | `devtools_perf` | 【开发者模式】Performance 指标（JS 堆、DOM 节点数、布局/任务耗时） |
 | `debug_log` | 【开发者模式】读本机调试日志（工具 / HTTP / 页面注入 / CDP / 入队），按时间倒序，可按 `kind` / `level` / `sinceSec` 过滤；日志已脱敏（token、authorization、cookie、URL query 都不落盘） |
@@ -191,7 +191,7 @@ docs/                         开发环境说明、交接文档
 | `note_get` | 读某条笔记正文，分段返回（每段 ≤8000 字，尾部提示 `offset` 续读）；正文超 5MB 只存元信息时明确说明 |
 | `note_delete` | 从笔记库删除索引；**文件仍在下载目录，需要手动删除**；id 不存在时中文报错 |
 | `douyin_collection` | 收藏夹 / 合集 / 作品列表页批量 → 一个合集 `.md`；默认不限量（`limit` 0/省略 = 不限，上限 500）、按作品 id 全局去重、串行间隔 ≥1.5s、单条失败进「未完成」、可断点续跑（`reset` / `forgetSeen`）；只读 |
-| `douyin_transcript` | 抖音视频逐字稿（`[mm:ss]` 分段）；浏览器上送播放直链给你配置的后端（默认 `https://douyin-helper.xiaozhai.dev`），2s 轮询、`maxWaitSec` 默认 180（30–600）；需要先配后端 token；不做本地转写 |
+| `douyin_transcript` | 抖音视频逐字稿（`[mm:ss]` 分段）；浏览器上送播放直链给你配置的后端（默认 `https://douyin-helper.xiaozhai.dev`），2s 轮询、`maxWaitSec` 默认 180（30–600，录音长音频按长度自动放宽到 ≤18000）；`record:true` 时可用 `maxSeconds`（1–18000，不传 = 按视频时长 ≤18000）一次录完整段长音频，`muteTab`（默认 true）在录音期间静音该标签页；**多条并发（多开）**传 `urls`（1–50 条）+ `concurrency`（1–100，默认 4），每条各自一个标签页并行；**长视频加速**传 `segments`（2–20）把同一作品切段、多标签页多起点（seek）并行录再按序拼回，每段按 50MB 上传预算切；输出带覆盖率，缺尾 > 10s 直接写「完整性：缺尾 …· 建议重转写」；需要先配后端 token；不做本地转写 |
 | `douyin_ocr` | 抖音画面文字（抽帧 OCR，`[mm:ss]` 分段）+ 关键截图地址；同一后端与 token，默认最多 40 帧 / 1 秒间隔（4 分钟约 40 帧、10–20 秒），轮询固定 180s；截图是后端 `/assets/` 公开只读地址（只列 URL，不下载）；`maxFrames` 1–80、`intervalSec` 0.5–5；`douyin_note` 里默认 auto 也走这条同后端链路；不做本地 OCR |
 | `bili_info` | 读单个 B 站作品的标题 / UP主 / 封面 / 统计 / 时长 / 发布 / 简介 / 评论；只读、不落盘、**不发后端请求**；身份以页面路径的 BV 为准（pathname > canonical），不符就报错；`comments` 默认 20（上限 50） |
 | `bili_note` | 把 B 站作品整理成 Obsidian 风格 `.md`（frontmatter + 简介 / 数据 / 评论 + 可选 `## 逐字稿` / `## 画面文字` / `## 截图`）并下载、入笔记库；`transcript` / `ocr` 未传 = auto（配了后端 token 才请求，没配就零外发 + 正文提醒），`false` 强制关、`true` 强制开；无字幕时走后端 ASR（`media_url` + `Referer`）；文件名 `<标题> - <bvid>.md`；多 P 只处理 `?p=`（`p` 可覆盖）；身份不符不落盘；`saveNote:false` 只回预览 |
@@ -250,7 +250,7 @@ requires: [browser_snapshot, web_search]
 |---|---|
 | **动作分级** | `forbidden`（密码字段，永远拒绝）/ `payment`（支付、下单、结算、购买、转账、退款 → 必须确认）/ `submit`（提交、发送、删除、保存、授权 → 按站点规则）/ `read`（放行） |
 | **判定依据** | 执行前注入 `elementMeta(id)` 读 `tag` / `type` / `label`，**不看模型自述** |
-| **权限档位** | 严格（提交类一律确认）/ 标准（按站点规则，未配置则询问）/ 自动（提交类放行）。支付类三档都要确认，密码字段永远拒绝 |
+| **权限档位** | 严格（提交类与页面脚本一律确认）/ 标准（按站点规则，未配置则询问）/ 自动（提交类与页面脚本放行）。支付类三档都要确认，密码字段永远拒绝 |
 | **站点规则** | 按域名设 放行 / 询问 / 禁止；审批卡上可一键「本站点始终允许」，但改变不了支付类和密码字段 |
 | **Skill 绕不过去** | 门禁在工具层。恶意 skill 可以说服模型，但点不动危险按钮 |
 | **审批可追溯** | 每次拦截/放行都把决策写进工具结果（`（用户已确认 · 提交类 · item.jd.com）`），重渲染、复制对话后仍在 |
@@ -289,6 +289,7 @@ node dev/test-debug-log.mjs  # 本机调试日志：脱敏（token/authorization
 node dev/test-errors.mjs     # 失败语义统一：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / self_diag·debug_export 计数接线（162 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 node dev/probe-douyin-detail.mjs 9222  # 真机探针：作品页内同源详情接口能否取到 play_addr（只读；port 缺省依次试 9222/9223）
+node dev/probe-attach-record.mjs   # 真机 attach 现有 Chrome：验证 seek 后能录、双标签并行（只开/关自己的标签；前置见 §attach）
 ```
 
 > **多工作流并发**：工作区可能同时存在其它工作流的未提交改动（例如 `lib/cdp.js`、`pageRequest`、`devtools_*`）。提交时**禁止 `git add -A`**，只显式 `git add` 本次文件，并用 `git status --short` 复核暂存区。
@@ -318,6 +319,30 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 辅助脚本：`dev/ext-id.mjs`（取扩展 id 并确认扩展页真能用）、`dev/probe-ext-state.mjs`（扩展是「能用」还是「被阻止」）、`dev/attach.mjs`（连任意 CDP 端口看 target）、`dev/probe-cdp3.mjs`（枚举本机调试端口）。
 
+### attach 现有 Chrome（真机验证，含登录态）
+
+`dev/probe-attach-record.mjs` 连你**正在用的 Chrome**（不新起浏览器、不动你的标签页），用来验证只有真机能回答的假设：
+
+```powershell
+# 前置：Chrome 打开 chrome://inspect/#remote-debugging → 允许远程调试（一次）
+node dev/probe-attach-record.mjs --seconds 3            # 默认测 74 分钟播客那条
+node dev/probe-attach-record.mjs --video "<url>"        # 换别的作品
+```
+
+它只做三件事：`Target.createTarget` 开自己的标签页 → `Runtime.evaluate`（seek + `captureStream()` + `MediaRecorder`）→ 关闭自己开的标签页；
+**绝不关闭/导航你已有的标签，不读 cookie/storage**。
+
+已验证的结论（2026-12-14，Chrome 158，40 个标签页的用户会话）：
+
+- seek 到任意秒后 `captureStream()` 能录到音轨（1 轨，3 秒 ≈ 8.8KB）；
+- 两个标签页可以同时录音，墙钟 ≈ 单段耗时（并行成立）；
+- **后台新建的抖音作品页 `document.hidden=true` → 播放器不初始化**（`duration=NaN`、`readyState=0`、title 空），激活一次后 ~2.5s 就绪，再被挤回后台音频仍继续出；
+  所以录音路径有 `ensureVideoPlayable`（`recordProbe` 报 `hasVideo && duration===0` 时激活一次，16×500ms），抓数据路径不激活；
+- `play()` 在无用户手势时被自动播放策略拒绝——探针用 `userGesture:true` 复演真机条件（真机上你早已点过页面）。
+
+踩过的坑：`/json/version` 返回 **404 属实例调试模式正常**（端口从 `DevToolsActivePort` 读）；默认 profile 单连接槽位，attach 超时**不要反复重试**，
+去 `chrome://inspect/#remote-debugging` 把开关关掉再打开一次；脚本与 `dev/probe-douyin-detail.mjs` 共用同一套「先激活后台页再录」的约定。
+
 启动语义、密钥放置、排障清单全部在 **[docs/dev-setup.md](docs/dev-setup.md)**；接手项目先读 **[docs/HANDOFF.md](docs/HANDOFF.md)**。
 
 ## YouTube 取流为什么这么难
@@ -336,7 +361,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**3638 项单测**全通过（18 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact）
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**3702 项单测**全通过（18 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact）
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**
@@ -367,7 +392,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - [ ] **抖音 SSR 已无 `play_addr`**（2026-12-12 实测）—— 详情改由客户端拉取，`PAGE.douyinPlayAddr` 取不到播放直链（`<video>.currentSrc` 是 MSE 的 `blob:`）。
   已加两条出口：① **页面内同源调 `/aweme/v1/web/aweme/detail/`** 取 `aweme_detail.video.play_addr`（`PAGE.douyinDetailPlayAddr`，自动兜底一次）；② `douyin_transcript({ record:true })` **录页面声音 → `/v1/upload` 上传 → 同一条转写轮询**（**从视频开头录**，实时 ≈ 视频时长）。
   验证状态：兜底链路已有单测（`dev/test-douyin-transcript.mjs` 组 `[12]`），**真机站点效果 `[未验证]`**（本次改动环境无可用的抖音登录态标签页）
-- [ ] **录音兜底是实时成本**（2026-12-12 实测）—— 10 分钟视频 ≈ 10 分钟录音，且要求页面正在播放（`<video>` 有音轨）；`tab_record` 单次上限 900 秒、`rate` 最高 2，只适合补单条，不适合批量
+- [ ] **录音兜底是实时成本**（2026-12-12 实测）—— 10 分钟视频 ≈ 10 分钟录音，且要求页面正在播放（`<video>` 有音轨）；`tab_record` 单次上限 900 秒、`rate` 最高 2；`douyin_transcript` 的 `maxSeconds` 默认就到 **18000（5 小时）**（24kbps opus ≈ 54MB，仍在上传 60MiB 内），但**总耗时仍等于音频时长**——分段录不会变快；要并行就用 `urls` + `concurrency`（每条一个标签页，默认并发 4）
 - [ ] **录音不再静默失败，但轮询仍取第一个 `<video>`**（2026-12-13）—— 开录前会三级选 `<video>`（`videoIndex`/`videoCount` 可核对）并确认真的在播（`playingConfirmed`），`fromStart` seek 后等开头缓冲；0 字节按 `record-unconfirmed` / `record-not-buffered` / `record-page-gone` / `empty` 四向归因，各带「下一步」。**已知偏差**：`recordPoll` 仍取第一个 `<video>` → 多 `<video>` 页面上「到片尾即停」可能不触发，录制由 `maxSeconds` 收尾（`recordStop` 已按 `recordStart` 选中的元素复原，不再误改另一个 `<video>`）
 - [ ] **逐字稿可自证覆盖到哪**（2026-12-13）—— 单段 ≤20 字且命中窄样式（`字幕by` / `字幕：by` / `@某人 制作|出品|剪辑`）判为「疑似画面水印」，按 `段数：0` 呈现（宁漏判不误杀）；首行带 `覆盖 00:00–02:39 / 全长 02:49`，**覆盖 / 全长 ≥ 90% 才算完整**，不足要标缺口；无时长来源时不写「全长」
 - [ ] **`tabCapture` 在当前入口形态下拿不到授权**（2026-12-12 实测）—— `setPanelBehavior({openPanelOnActionClick:true})` 下点图标只切侧栏，Chrome 跳过 tab 级授权，`getMediaStreamId` 必报 `Extension has not been invoked for the current page`；已改用页面内 `<video>.captureStream()`（无需授权），旧 `tabCapture` + `offscreen` 实现保留但不调用
@@ -415,8 +440,8 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 
 > 插件只做客户端；下面这些是 `douyin-helper` 后端（mf01）侧的口径，排障时先分清「是配额还是网络」。
 
-- **两个每小时配额**（滑动窗口、按 token 分桶、互不相吃）：转写 **60/h**（`/v1/transcribe` 与 `/v1/upload` **共用同一个桶**，上传也算一次转写）、画面 OCR **60/h**（独立 `ocr_quota`）。另有每 token **每分钟 60 次**的粗限流（`rate_limited`，`Retry-After: 60`）与队列深度上限（`queue_full`）。
-  键名 `DOUYIN_HELPER_TRANSCRIBE_PER_HOUR` / `DOUYIN_HELPER_OCR_PER_HOUR`（代码缺省 5/h，生产 `.env` 设为 60）；客户端看到的提示不写死数字，改配置不用改扩展。
+- **每小时配额**（滑动窗口、按 token 分桶、互不相吃）：转写（`/v1/transcribe` 与 `/v1/upload` **共用同一个桶**，上传也算一次转写）与画面 OCR 各一个桶。另有每 token **每分钟 60 次**的粗限流（`rate_limited`，`Retry-After: 60`）与队列深度上限（`queue_full`）。
+  键名 `DOUYIN_HELPER_TRANSCRIBE_PER_HOUR` / `DOUYIN_HELPER_OCR_PER_HOUR`（代码缺省 5/h；**0 = 不限**）。生产 mf01 自 2026-12-14 起把转写桶设为 **0（关闭）**，给长音频/多标签页并发让路；OCR 桶仍是 60/h。客户端看到的提示不写死数字，改配置不用改扩展（`docker compose up -d` 重读 `.env`）。
 - **`429` 有两种来源，看响应体就能分**：
   - **nginx**（上传洪泛，`limit_req`）→ **HTML 错误页**（`<html>…429 Too Many Requests…`），不是 JSON；
   - **应用**（FastAPI）→ **JSON** `{"detail":"transcribe_quota"}` / `{"detail":"ocr_quota"}` / `{"detail":"rate_limited"}` / `{"detail":"queue_full"}`。
@@ -433,6 +458,13 @@ taskkill /PID <pid> /T /F                      # 用完关掉
   curl -fsS "$BASE/healthz"             # 期望 200
   # 回滚：恢复备份后同样用 up -d（不要 restart）
   cp .env.bak.<时间戳> .env && docker compose up -d
+
+- **2026-12-14 生产配置**：转写小时桶 `0`（不限）、`MAX_SECONDS=21600`（6h 媒体）、`JOB_TIMEOUT=21600`、`QUEUE_DEPTH=64`、`RATE_PER_MIN=600`；
+  OCR 桶仍 `60/h`。同日把 `Settings.load()` 的小时配额改为 `minimum=0`（0=不限；以前会被夹成 1，写 0 反而更严）。
+- **镜像源 403 时的热补丁上线**（2026-12-14 遇到）：`docker compose build` 因 `docker.xuanyuan.me` 拉 `python:3.11-slim` 返回 403；
+  改动只在 `app/*.py` 时可用 `docker cp` 进容器 → `docker commit douyin-helper douyin-helper:local` → `docker compose up -d`；
+  回滚锚点 `douyin-helper:rollback-20261214`（部署前镜像 `03c113924fc4`），源码/`.env` 备份在 `/tmp/dh-src-backup-20261214.tgz`、`/tmp/dh-env-backup-20261214.txt`；
+  镜源修好后应再用源码 `--build` 重建一次替换热补丁镜像。
   ```
 
   镜像级回滚见后端仓 `RUNBOOK.md` §8/§24（回滚锚点 tag 在 build 之前打）。
@@ -468,7 +500,7 @@ taskkill /PID <pid> /T /F                      # 用完关掉
 - **`debugger` 权限（DevTools 桥）默认不启用**：manifest 里声明它是为了让侧栏在**你手动打开「开发者模式」**后，
   能读接口响应体、控制台与整页截图（`devtools_*` 五个工具）。开启后只在**执行需要它的操作期间**临时接管当前标签页：
   浏览器顶部会出现「正在调试此浏览器」黄条（可随时点 Cancel 结束），**空闲 60 秒自动 detach**，不会常驻。
-  桥只开放网络/控制台/截图/性能等白名单命令；`devtools_eval` 每次执行都单独请求你的确认。
+  桥只开放网络/控制台/截图/性能等白名单命令；`devtools_eval` 走权限档位（严格每次确认 / 标准按站点规则 / 自动放行）。
   不开启「开发者模式」时，这五个工具不会出现在工具列表里，也不会触发任何接管。
 
 ## 参考

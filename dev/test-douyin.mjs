@@ -1,4 +1,4 @@
-// dev/test-douyin.mjs — 抖音纯函数层（lib/douyin.js）单测
+﻿// dev/test-douyin.mjs — 抖音纯函数层（lib/douyin.js）单测
 // 用法: node dev/test-douyin.mjs
 //
 // 只覆盖纯函数层（AC1 / AC7）：链接与分享口令识别、SSR 宽容归一、笔记组装、文件名、失败语义。
@@ -1020,6 +1020,47 @@ console.log('\n[19] 逐字稿可自证质量：水印判定 / 覆盖范围 / 覆
   });
   ok('[douyin-6] 非水印单段仍写 transcript: true', oneSegMd.indexOf('transcript: true') >= 0);
   eq('[douyin-6] 非水印单段段数仍 1', D.transcriptSegments(oneSegMd), 1);
+}
+
+console.log('\n[20] 录音时长与完整度：maxSeconds 夹取 / 轮询预算按音频伸缩 / 缺尾判定（长音频）');
+{
+  // 常量：默认 900（既有行为不变）、显式上限 7200（2 小时）、轮询上限 1800
+  eq('[douyin-20] 默认上限放宽到 5 小时', D.RECORD_DEFAULT_MAX_SECONDS, 18000);
+  eq('[douyin-20] 显式上限也是 5 小时', D.RECORD_HARD_MAX_SECONDS, 18000);
+  eq('[douyin-20] 轮询预算上限 18000（5 小时）', D.RECORD_POLL_BUDGET_MAX_SECONDS, 18000);
+  eq('[douyin-20] 缺尾容忍带 10s', D.RECORD_COMPLETE_TOLERANCE_SECONDS, 10);
+
+  // 夹取：显式 → [1, 7200]；省略 → min(时长+5, 900)；无时长 → 60
+  eq('[douyin-20] 显式 4500 原样保留（74 分钟播客）', D.clampRecordSeconds(4500, 4439), 4500);
+  eq('[douyin-20] 显式超上限夹到 5 小时', D.clampRecordSeconds(999999, 4439), 18000);
+  eq('[douyin-20] 显式小数四舍五入', D.clampRecordSeconds(232.6, null), 233);
+  eq('[douyin-20] 显式 0 视为未传 → 走时长分支', D.clampRecordSeconds(0, 232), 237);
+  eq('[douyin-20] 省略 + 232s 视频 → 237', D.clampRecordSeconds(undefined, 232), 237);
+  eq('[douyin-20] 省略 + 4439s 视频 → 按视频时长（不再被 15 分钟截）', D.clampRecordSeconds(undefined, 4439), 4444);
+  eq('[douyin-20] 都没有 → 60', D.clampRecordSeconds(null, 0), 60);
+  eq('[douyin-20] 负时长不参与判定 → 60', D.clampRecordSeconds(-5, -1), 60);
+
+  // 轮询预算：长音频按 4× 实时给，下限 180，上限 1800；显式 maxWaitSec 只增不减（仍夹 600）
+  eq('[douyin-20] 232s 音频 → 292（1× 实时）', D.recordPollBudget(232), 292);
+  eq('[douyin-20] 4439s 音频 → 4499（1× 实时）', D.recordPollBudget(4439), 4499);
+  eq('[douyin-20] 超长音频夹到 18000', D.recordPollBudget(20000), 18000);
+  eq('[douyin-20] 显式 maxWaitSec 更小也不缩（300 > 180）', D.recordPollBudget(100, 300), 300);
+  eq('[douyin-20] 显式 maxWaitSec 超 600 夹到 600', D.recordPollBudget(100, 5000), 600);
+  eq('[douyin-20] 无音频时长 + 无 waitSec → 180', D.recordPollBudget(null, null), 180);
+
+  // 缺尾判定：只有拿到全长才有结论；差 > 10s 才算缺
+  const cov59 = { fromSec: 0, toSec: 92, durationSec: 232 };
+  const covFull = { fromSec: 0, toSec: 228, durationSec: 232 };
+  eq('[douyin-20] 92s/232s → 缺尾', D.coverageIncomplete(cov59), true);
+  eq('[douyin-20] 228s/232s（差 4s）→ 不算缺尾', D.coverageIncomplete(covFull), false);
+  eq('[douyin-20] 差正好 10s → 不算缺尾（容忍带边界）',
+    D.coverageIncomplete({ fromSec: 0, toSec: 222, durationSec: 232 }), false);
+  eq('[douyin-20] 没有全长 → 不猜（false）', D.coverageIncomplete({ fromSec: 0, toSec: 92 }), false);
+  eq('[douyin-20] null → false', D.coverageIncomplete(null), false);
+  eq('[douyin-20] 缺尾措辞（含覆盖范围与下一步）', D.incompletenessText(cov59),
+    '完整性：缺尾 02:20（覆盖 00:00–01:32 / 全长 03:52） · 建议重转写');
+  eq('[douyin-20] 完整稿 → 空串（不加噪音行）', D.incompletenessText(covFull), '');
+  eq('[douyin-20] 无全长 → 空串', D.incompletenessText({ fromSec: 0, toSec: 92 }), '');
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

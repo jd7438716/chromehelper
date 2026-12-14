@@ -729,21 +729,34 @@
       const l = ensureLive();
       l.lastText = null;
       const card = el('div', 'approval');
-      const title = meta.level === 'payment' ? '需要你确认：支付/下单类操作' : '需要你确认：提交类操作';
+      const name = toolUse.name || '';
+      const input = toolUse.input || {};
+      const title = meta.level === 'payment' ? '需要你确认：支付/下单类操作'
+        : meta.tag === '页面脚本' ? '需要你确认：页面脚本执行'
+          : meta.tag === '接口' ? '需要你确认：页面接口提交'
+            : '需要你确认：提交类操作';
       card.appendChild(el('div', 'head', title));
       const detail = el('div', 'detail');
-      const target = `<code>${MD.esc(meta.tag || '')}「${MD.esc(meta.label || '(无文字)')}」</code>`;
-      const what = toolUse.name === 'browser_type'
-        ? `向 <code>${MD.esc(meta.label || '(无文字)')}</code> 输入 <code>${MD.esc(short(toolUse.input && toolUse.input.text, 60))}</code>`
-        : toolUse.name === 'browser_double_click'
+      const target = `<code>${MD.esc(meta.tag || '元素')}「${MD.esc(meta.label || '(无文字)')}」</code>`;
+      // 每种工具的卡片必须说清「要对什么做什么」：以前非点击类工具全落到「点击 (无文字)」这一句
+      // std: STD-004 | RFC 2119/8174 | 确认卡片是用户唯一判断依据，目标与动作 MUST 准确
+      const what = name === 'browser_type'
+        ? `向 <code>${MD.esc(meta.label || '(无文字)')}</code> 输入 <code>${MD.esc(short(input.text, 60))}</code>`
+        : name === 'browser_double_click'
           ? `双击 ${target}`
-          : toolUse.name === 'browser_drag'
+          : name === 'browser_drag'
             ? `执行拖拽（涉及 ${target}）`
-            : toolUse.name === 'browser_press_key'
-              ? `按键 <code>${MD.esc(short(toolUse.input && toolUse.input.key, 20))}</code>（涉及 ${target}）`
-              : `点击 ${target}`;
-      detail.innerHTML = what + (meta.host ? `<br>站点：${MD.esc(meta.host)}` : '') +
-        (toolUse.input && toolUse.input.reason ? `<br>模型说明：${MD.esc(toolUse.input.reason)}` : '');
+            : name === 'browser_press_key'
+              ? `按键 <code>${MD.esc(short(input.key, 20))}</code>（涉及 ${target}）`
+              : name === 'devtools_eval'
+                ? `在页面里执行脚本：<code>${MD.esc(short(input.expression, 160))}</code>`
+                : name === 'page_request'
+                  ? `向页面同源接口提交：<code>${MD.esc(short(String(input.method || 'GET').toUpperCase() + ' ' + String(input.url || ''), 120))}</code>`
+                  : `点击 ${target}`;
+      detail.innerHTML = what +
+        (meta.reason ? `<br>类型：${MD.esc(meta.reason)}` : '') +
+        (meta.host ? `<br>站点：${MD.esc(meta.host)}` : '') +
+        (input.reason ? `<br>模型说明：${MD.esc(input.reason)}` : '');
       card.appendChild(detail);
       const actions = el('div', 'actions');
       const yes = el('button', 'primary', '允许');
@@ -765,7 +778,7 @@
       always.onclick = async () => {
         S.rules[meta.host] = 'allow';
         await save({ siteRules: S.rules });
-        appendNotice(`已把 ${meta.host} 设为放行，之后该站点的提交类操作不再询问（支付类仍然会问）`);
+        appendNotice(`已把 ${meta.host} 设为放行，之后该站点的提交类操作与页面脚本不再询问（支付类仍然会问）`);
         done(true, '已加入站点放行');
       };
     });

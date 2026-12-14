@@ -52,14 +52,21 @@ const resp = (status, body) => ({
  * - executeScript 按注入函数名路由（douyinInfo / douyinComments / douyinPlayAddr）
  */
 function loadHost(cfg = {}) {
-  const state = { fetchCalls: [], injectCalls: [], sleeps: [], notes: [], logs: [], tabsRemoved: [], storageSets: [] };
+  const state = { fetchCalls: [], injectCalls: [], sleeps: [], notes: [], logs: [], tabsRemoved: [], storageSets: [], tabUpdates: [], tabCreated: 0 };
   const clock = cfg.clock || { t: 0 };
-  const tab = { id: 7, status: 'complete', url: 'https://www.douyin.com/video/' + ID };
+  const tab = { id: 7, status: 'complete', url: 'https://www.douyin.com/video/' + ID, mutedInfo: { muted: false } };
+  const mutedById = new Map(); // 静音状态要能"读回"：录音前后是否真的恢复，只能靠它判
   const tabsStub = cfg.tabs || {
     query: async () => [],
-    get: async () => tab,
-    create: async (o) => ({ id: 8, status: 'loading', url: (o && o.url) || '' }),
-    update: async () => ({}),
+    get: async (id) => Object.assign({}, tab, { id: id == null ? tab.id : id, mutedInfo: { muted: !!mutedById.get(id) } }),
+    // 每次新建都给不同 id：多标签页并发时每条任务必须落在自己的页上
+    create: async (o) => ({ id: 8 + state.tabCreated++, status: 'loading', url: (o && o.url) || '', mutedInfo: { muted: false } }),
+    // 记下静音调用（录音期间静音 / 结束后恢复），供断言
+    update: async (id, props) => {
+      state.tabUpdates.push({ id: id, props: props || {} });
+      if (props && Object.prototype.hasOwnProperty.call(props, 'muted')) mutedById.set(id, !!props.muted);
+      return {};
+    },
     remove: async (id) => { state.tabsRemoved.push(id); },
   };
   const injectStub = cfg.inject || ((req) => {
@@ -996,6 +1003,195 @@ console.log('[15] 详情接口兜底（detail-api）+ record 三态（录音兜�
     String(rRec.out).split('\n')[0]);
   ok('15.3 输出含转写段', typeof rRec.out === 'string' && rRec.out.indexOf('段数：1') >= 0);
   ok('15.3 输出不含 token', typeof rRec.out === 'string' && rRec.out.indexOf(TOKEN) < 0);
+
+  /* 15.3b 长音频（74 分钟播客这类）：schema 暴露 maxSeconds；截断必须显式（录满 232s 只回 92s） */
+  const tTrans = envRec.tool('douyin_transcript');
+  ok('15.3b schema 暴露 maxSeconds（长音频整段录，不传仍是按视频时长 ≤900）',
+    !!(tTrans && tTrans.input_schema && tTrans.input_schema.properties && tTrans.input_schema.properties.maxSeconds));
+  const envShort = loadHost({
+    withVideo: true,
+    inject: (req) => {
+      const n = req.func && req.func.name;
+      if (n === 'douyinPlayAddr' || n === 'douyinDetailPlayAddr') return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+      if (n === 'recordStart') return { ok: true, mime: 'audio/webm', duration: 232, playbackRate: 1 };
+      if (n === 'recordPoll') return { ok: true, base64: 'QUJD', bytes: 3, state: 'recording', done: false, currentTime: 232.5, duration: 232 };
+      if (n === 'recordStop') return { ok: true, state: 'stopped' };
+      return { ok: true, playAddr: PLAY, source: 'dom' };
+    },
+    fetchImpl: (u) => {
+      if (u.endsWith('/v1/upload')) return resp(202, { jobId: 'u2' });
+      return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 92, text: '只回了前半段' }] });
+    },
+  });
+  const rShort = await runTool(envShort, 'douyin_transcript', { url: ID, record: true });
+  ok('15.3b 录音兜底成功但稿缺尾', rShort.ok === true, rShort.ok ? '' : String(rShort.msg).slice(0, 120));
+  ok('15.3b 缺尾必须显式（完整性：缺尾 02:20）',
+    typeof rShort.out === 'string' && rShort.out.indexOf('完整性：缺尾 02:20') >= 0,
+    String(rShort.out || '').split('\n').slice(0, 3).join(' / '));
+  ok('15.3b 缺尾带覆盖范围与全长',
+    typeof rShort.out === 'string' && rShort.out.indexOf('覆盖 00:00–01:32 / 全长 03:52') >= 0);
+  ok('15.3b 缺尾给下一步（建议重转写）',
+    typeof rShort.out === 'string' && rShort.out.indexOf('建议重转写') >= 0);
+  ok('15.3b 完整稿不加噪音行（15.3 那条没有「完整性：」）',
+    typeof rRec.out === 'string' && rRec.out.indexOf('完整性：') < 0);
+
+  /* 15.3c 多标签页并发（多开）：每条一个标签页、录音期间该页静音、结束后恢复 */
+  const ID2 = '7300000000000000002';
+  const envMulti = loadHost({
+    withVideo: true,
+    inject: (req) => {
+      const n = req.func && req.func.name;
+      if (n === 'douyinPlayAddr' || n === 'douyinDetailPlayAddr') return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+      if (n === 'recordStart') return { ok: true, mime: 'audio/webm', duration: 4, playbackRate: 1 };
+      if (n === 'recordPoll') return { ok: true, base64: 'QUJD', bytes: 3, state: 'recording', done: false, currentTime: 4.2, duration: 4 };
+      if (n === 'recordStop') return { ok: true, state: 'stopped' };
+      return { ok: true, playAddr: PLAY, source: 'dom' };
+    },
+    fetchImpl: (u) => {
+      if (u.endsWith('/v1/upload')) return resp(202, { jobId: 'u3' });
+      return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 4, text: '并发转写' }] });
+    },
+  });
+  const rMulti = await runTool(envMulti, 'douyin_transcript', { urls: ['https://www.douyin.com/video/' + ID, 'https://www.douyin.com/video/' + ID2], record: true, concurrency: 2 });
+  ok('15.3c 多链接并发成功', rMulti.ok === true, rMulti.ok ? '' : String(rMulti.msg).slice(0, 140));
+  ok('15.3c 摘要写清条数与成功数', typeof rMulti.out === 'string' && /抖音逐字稿批量：2 条 · 成功 2/.test(rMulti.out), String(rMulti.out || '').split('\n')[0]);
+  ok('15.3c 两个作品都出现（各自小节）', typeof rMulti.out === 'string' && rMulti.out.indexOf(ID) >= 0 && rMulti.out.indexOf(ID2) >= 0);
+  eq('15.3c 两条都各自录了一段（recordStart 注入 2 次）',
+    envMulti.state.injectCalls.filter((c) => c.name === 'recordStart').length, 2);
+  eq('15.3c 两次上传（各自一条）', envMulti.state.fetchCalls.filter((c) => String(c.u).endsWith('/v1/upload')).length, 2);
+  ok('15.3c 录音期间标签页被静音（新开的页各自静音）',
+    new Set(envMulti.state.tabUpdates.filter((x) => x.props.muted === true).map((x) => x.id)).size >= 2,
+    JSON.stringify(envMulti.state.tabUpdates));
+  ok('15.3c 两条任务落在不同标签页',
+    new Set(envMulti.state.tabUpdates.filter((x) => x.props.muted === true).map((x) => x.id)).size
+    === new Set(envMulti.state.tabsRemoved).size || envMulti.state.tabCreated >= 2,
+    'created=' + envMulti.state.tabCreated + ' removed=' + JSON.stringify(envMulti.state.tabsRemoved));
+  // 复用已有标签页（未静音）时：录音前静音、录完必须恢复，不能把用户的页留在静音状态
+  const muteMap = new Map();
+  const envMute = loadHost({
+    withVideo: true,
+    tabs: {
+      query: async () => [{ id: 7, status: 'complete', url: 'https://www.douyin.com/video/' + ID, discarded: false }],
+      get: async (id) => ({ id: id, status: 'complete', url: 'https://www.douyin.com/video/' + ID, mutedInfo: { muted: !!muteMap.get(id) } }),
+      create: async () => ({ id: 99, status: 'complete', url: 'https://www.douyin.com/video/' + ID }),
+      update: async (id, props) => {
+        envMute.state.tabUpdates.push({ id: id, props: props || {} });
+        if (props && Object.prototype.hasOwnProperty.call(props, 'muted')) muteMap.set(id, !!props.muted);
+        return {};
+      },
+      remove: async (id) => { envMute.state.tabsRemoved.push(id); },
+    },
+    inject: (req) => {
+      const n = req.func && req.func.name;
+      if (n === 'douyinPlayAddr' || n === 'douyinDetailPlayAddr') return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+      if (n === 'recordStart') return { ok: true, mime: 'audio/webm', duration: 4, playbackRate: 1 };
+      if (n === 'recordPoll') return { ok: true, base64: 'QUJD', bytes: 3, state: 'recording', done: false, currentTime: 4.2, duration: 4 };
+      if (n === 'recordStop') return { ok: true, state: 'stopped' };
+      return { ok: true, playAddr: PLAY, source: 'dom' };
+    },
+    fetchImpl: (u) => {
+      if (u.endsWith('/v1/upload')) return resp(202, { jobId: 'u4' });
+      return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 4, text: '复用页转写' }] });
+    },
+  });
+  const rMute = await runTool(envMute, 'douyin_transcript', { url: ID, record: true });
+  ok('15.3c 复用已有页录音成功', rMute.ok === true, rMute.ok ? '' : String(rMute.msg).slice(0, 120));
+  ok('15.3c 复用页：录音前静音、录完恢复原状态',
+    envMute.state.tabUpdates.some((x) => x.id === 7 && x.props.muted === true)
+    && envMute.state.tabUpdates.some((x) => x.id === 7 && x.props.muted === false)
+    && muteMap.get(7) === false,
+    JSON.stringify(envMute.state.tabUpdates));
+  const rNoUrls = await runTool(envMulti, 'douyin_transcript', { urls: [] });
+  ok('15.3c 空 urls → 中文可归因报错（不静默成功）', rNoUrls.ok === false && /urls/.test(String(rNoUrls.msg)), String(rNoUrls.msg).slice(0, 80));
+  // 并发上限不再压到 4：传 500 会被夹到 100（只断言夹取口径，不真跑 100 条）
+  const rClamp = await runTool(envMulti, 'douyin_transcript', { urls: ['https://www.douyin.com/video/' + ID], concurrency: 500 });
+  ok('15.3c concurrency 夹到 1–100（传 500 → 100）', rClamp.ok === true && /并发 100/.test(String(rClamp.out)),
+    String(rClamp.out || '').split('\n')[0]);
+
+  /* 15.3d 长视频分段并行：同一作品切 3 段、多标签多起点并行录，按起点拼回 */
+  const envSeg = loadHost({
+    withVideo: true,
+    inject: (req) => {
+      const n = req.func && req.func.name;
+      if (n === 'douyinPlayAddr' || n === 'douyinDetailPlayAddr') return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+      if (n === 'recordProbe') return { ok: true, hasVideo: true, duration: 300, currentTime: 0, paused: false, ended: false, playbackRate: 1, muted: true, readyState: 4 };
+      if (n === 'recordStart') return { ok: true, mime: 'audio/webm', duration: 300, playbackRate: 1 };
+      if (n === 'recordPoll') return { ok: true, base64: 'QUJD', bytes: 3, state: 'recording', done: false, currentTime: 300, duration: 300 };
+      if (n === 'recordStop') return { ok: true, state: 'stopped' };
+      return { ok: true, playAddr: PLAY, source: 'dom' };
+    },
+    fetchImpl: (u) => {
+      if (u.endsWith('/v1/upload')) return resp(202, { jobId: 'us' });
+      return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 4, text: '分段转写' }] });
+    },
+  });
+  const rSeg = await runTool(envSeg, 'douyin_transcript', { url: ID, record: true, segments: 3, concurrency: 3 });
+  ok('15.3d 分段并行成功', rSeg.ok === true, rSeg.ok ? '' : String(rSeg.msg).slice(0, 140));
+  ok('15.3d 摘要写清段数与成功数', /分段并行：3 段 × ~102s · 成功 3/.test(String(rSeg.out)), String(rSeg.out || '').split('\n')[0]);
+  eq('15.3d 三段各录一次（recordStart 3 次）', envSeg.state.injectCalls.filter((c) => c.name === 'recordStart').length, 3);
+  eq('15.3d 三次上传（每段一条 job）', envSeg.state.fetchCalls.filter((c) => String(c.u).endsWith('/v1/upload')).length, 3);
+  const seekArgs = envSeg.state.injectCalls.filter((c) => c.name === 'recordStart').map((c) => c.args);
+  ok('15.3d 起点各不相同（0 / 102 / 204 秒）',
+    seekArgs.length === 3
+    && seekArgs.filter((a) => a[2] === undefined).length === 1
+    && seekArgs.filter((a) => a[2] === 102).length === 1
+    && seekArgs.filter((a) => a[2] === 204).length === 1,
+    JSON.stringify(seekArgs));
+  ok('15.3d 时间戳按起点拼回整段（[01:42] / [03:24]）',
+    String(rSeg.out).indexOf('[01:42]') >= 0 && String(rSeg.out).indexOf('[03:24]') >= 0,
+    String(rSeg.out).split('\n').slice(1, 5).join(' / '));
+  ok('15.3d 覆盖范围按总时长算（全长 05:00）', String(rSeg.out).indexOf('全长 05:00') >= 0, String(rSeg.out).split('\n')[0]);
+
+  /* 15.3e 后台标签页不加载播放器（duration=0）→ 必须激活一次再录（否则真机全段失败） */
+  const envHidden = loadHost({
+    withVideo: true,
+    inject: (req) => {
+      const n = req.func && req.func.name;
+      if (n === 'douyinPlayAddr' || n === 'douyinDetailPlayAddr') return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+      // 只有「标签页被激活过」之后播放器才就绪（复刻 2026-12-14 真机行为）
+      if (n === 'recordProbe') {
+        const activated = envHidden.state.tabUpdates.some((x) => x.props && x.props.active === true);
+        return { ok: true, hasVideo: true, duration: activated ? 300 : 0, currentTime: 0, paused: activated ? false : true, ended: false, playbackRate: 1, muted: true, readyState: activated ? 4 : 0 };
+      }
+      if (n === 'recordStart') return { ok: true, mime: 'audio/webm', duration: 300, playbackRate: 1 };
+      if (n === 'recordPoll') return { ok: true, base64: 'QUJD', bytes: 3, state: 'recording', done: false, currentTime: 300, duration: 300 };
+      if (n === 'recordStop') return { ok: true, state: 'stopped' };
+      return { ok: true, playAddr: PLAY, source: 'dom' };
+    },
+    fetchImpl: (u) => {
+      if (u.endsWith('/v1/upload')) return resp(202, { jobId: 'uh' });
+      return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 4, text: '激活后转写' }] });
+    },
+  });
+  const rHidden = await runTool(envHidden, 'douyin_transcript', { url: ID, record: true });
+  ok('15.3e 后台页 duration=0 → 激活一次后仍能录', rHidden.ok === true, rHidden.ok ? '' : String(rHidden.msg).slice(0, 140));
+  ok('15.3e 确实把标签页激活过（chrome.tabs.update active:true）',
+    envHidden.state.tabUpdates.some((x) => x.props && x.props.active === true),
+    JSON.stringify(envHidden.state.tabUpdates));
+  ok('15.3e 激活后照常上传转写',
+    envHidden.state.fetchCalls.some((c) => String(c.u).endsWith('/v1/upload')));
+
+  // 反向：播放器本来就绪时不该抢焦点（不激活）
+  const envReady = loadHost({
+    withVideo: true,
+    inject: (req) => {
+      const n = req.func && req.func.name;
+      if (n === 'douyinPlayAddr' || n === 'douyinDetailPlayAddr') return { ok: false, reason: 'no-play-addr', debug: { status: 200 } };
+      if (n === 'recordProbe') return { ok: true, hasVideo: true, duration: 300, currentTime: 0, paused: false, ended: false, playbackRate: 1, muted: true, readyState: 4 };
+      if (n === 'recordStart') return { ok: true, mime: 'audio/webm', duration: 300, playbackRate: 1 };
+      if (n === 'recordPoll') return { ok: true, base64: 'QUJD', bytes: 3, state: 'recording', done: false, currentTime: 300, duration: 300 };
+      if (n === 'recordStop') return { ok: true, state: 'stopped' };
+      return { ok: true, playAddr: PLAY, source: 'dom' };
+    },
+    fetchImpl: (u) => {
+      if (u.endsWith('/v1/upload')) return resp(202, { jobId: 'ur' });
+      return resp(200, { status: 'done', language: 'zh', segments: [{ start: 0, end: 4, text: '就绪转写' }] });
+    },
+  });
+  const rReady = await runTool(envReady, 'douyin_transcript', { url: ID, record: true });
+  ok('15.3e 播放器已就绪 → 不抢焦点', rReady.ok === true
+    && !envReady.state.tabUpdates.some((x) => x.props && x.props.active === true),
+    JSON.stringify(envReady.state.tabUpdates));
 
   /* 12.4 record 未传 / false → 零录音、抛原错误 */
   for (const [label, input] of [['未传', { url: ID }], ['record:false', { url: ID, record: false }]]) {
