@@ -458,6 +458,7 @@ function loadPage(cfg) {
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+  if (c.noRecorder) delete sandbox.MediaRecorder;
   vm.createContext(sandbox);
   vm.runInContext(pageCode, sandbox);
   sandbox.document = document;
@@ -943,6 +944,16 @@ console.log('\n[12] recordStart：选对 <video> / 开录前确认在播 / fromS
     const none = await env2.PAGE.recordStop();
     ok('[12.21] 没有录音 state 时 recordStop 不改倍速', none.missing === true && env2.video.playbackRate === 1.5,
       JSON.stringify({ missing: none.missing, rate: env2.video.playbackRate }));
+  }
+
+  // [12.23] captureStream 建出来后失败（no-recorder）也必须释放音轨，避免失败流占着资源
+  {
+    const env = loadPage({ video: { audioTracks: 1 }, noRecorder: true });
+    const r = await env.PAGE.recordStart(1);
+    eq('[12.23] 没有 MediaRecorder → {__err:"no-recorder"}', r, { __err: 'no-recorder' });
+    ok('[12.23] 失败时已 stop captureStream 的音轨（不留下悬挂流）',
+      env.video.__stream._audio.every((t) => t.stopped === true),
+      JSON.stringify(env.video.__stream._audio.map((t) => t.stopped)));
   }
 
   // [12.22] 回执 muted 必须反映真实值（元素被页面锁定为 muted=true 时不能谎报 false）

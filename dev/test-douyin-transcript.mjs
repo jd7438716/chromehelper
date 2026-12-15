@@ -1393,7 +1393,12 @@ console.log('[15] 详情接口兜底（detail-api）+ record 三态（录音兜�
 
     const envBackend = loadHost({
       withVideo: true,
-      inject: recordStub,
+      // 即使本机直链可用，record:true 的 auto/backend 也必须先把请求交给后端，不能先动本机标签页。
+      inject: (req) => {
+        const n = req.func && req.func.name;
+        if (n === 'douyinPlayAddr' || n === 'douyinDetailPlayAddr') return { ok: true, playAddr: PLAY, source: 'dom' };
+        return recordStub(req);
+      },
       fetchImpl: (u) => {
         if (u.endsWith('/healthz')) return resp(200, { ok: true, browser: true });
         if (u.endsWith('/v1/transcribe')) return resp(202, { jobId: 'jbe' });
@@ -1410,6 +1415,10 @@ console.log('[15] 详情接口兜底（detail-api）+ record 三态（录音兜�
       rBackend.ok ? String(rBackend.out).split('\n')[0] : String(rBackend.msg).slice(0, 120));
     ok('15.3l 后端取音成功 → 不启动本机录音', envBackend.state.injectCalls.every((c) => c.name !== 'recordStart'),
       JSON.stringify(envBackend.state.injectCalls.map((c) => c.name)));
+    ok('15.3l 后端优先 → 不先注入本机直链（不占用前端标签页）',
+      envBackend.state.injectCalls.every((c) => c.name !== 'douyinPlayAddr' && c.name !== 'douyinDetailPlayAddr')
+      && envBackend.state.tabCreated === 0,
+      JSON.stringify({ inject: envBackend.state.injectCalls.map((c) => c.name), tabs: envBackend.state.tabCreated }));
     const hz = envBackend.state.fetchCalls.find((c) => String(c.u).endsWith('/healthz')) || { u: '', i: {} };
     eq('15.3l 先问 healthz', hz.u, BASE + '/healthz');
     const ph = envBackend.state.fetchCalls.find((c) => c.u === BASE + '/v1/transcribe') || { i: {} };
@@ -1469,6 +1478,22 @@ console.log('[15] 详情接口兜底（detail-api）+ record 三态（录音兜�
       rBackendNoCap.ok === false && String(rBackendNoCap.msg).indexOf('后端不支持页面取音') >= 0
       && envBackendNoCap.state.injectCalls.every((c) => c.name !== 'recordStart'),
       String(rBackendNoCap.msg).slice(0, 140));
+
+    const envBackendWait = loadHost({
+      withVideo: true,
+      inject: recordStub,
+      fetchImpl: (u) => {
+        if (u.endsWith('/healthz')) return resp(200, { ok: true, browser: true });
+        if (u.endsWith('/v1/transcribe')) return resp(202, { jobId: 'jw' });
+        if (u.endsWith('/v1/jobs/jw')) return resp(200, { status: 'running' });
+        return resp(404, {});
+      },
+    });
+    const rBackendWait = await runTool(envBackendWait, 'douyin_transcript', { url: ID, record: true, engine: 'backend' });
+    ok('15.3l 后端页面取音未传 maxWaitSec → 默认等 600s（不再沿用 180s）',
+      rBackendWait.ok === false
+      && envBackendWait.state.sleeps.filter((ms) => ms === 2000).length >= 300,
+      String(rBackendWait.msg).slice(0, 120) + ' · polls=' + envBackendWait.state.sleeps.filter((ms) => ms === 2000).length);
   }
 
   /* 12.4 record 未传 / false → 零录音、抛原错误 */
