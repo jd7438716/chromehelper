@@ -46,7 +46,7 @@ requires: [douyin_info, douyin_note, douyin_batch, douyin_collection, douyin_tra
    5. **易错点**：视频里点名的坑，以及「看起来一样但结果不同」的地方。
    6. **自测题**：2–3 题，答案折叠 —— `<details><summary>答案</summary>` … `</details>`。
    7. **时间锚点索引**：`[mm:ss]` ↔ 小节标题，方便回看原视频。
-3. **落盘**：`save_note({ filename, content, source: "douyin", folder? })`；`filename` 建议 `<短标题> - 学习笔记.md`；`source: "douyin"` 让默认目录是 `视频笔记/抖音/<日期>/`；用户指定「存到某主题 / 项目 / 批次」时把主题名传 `folder`（如「Rust 学习」→ `视频笔记/Rust 学习/`）。只传主题，不要传磁盘路径。
+3. **落盘**：`save_note({ filename, content, source: "douyin", folder?, tags: ["主题","关键词",…] })`；`filename` 建议 `<短标题> - 学习笔记.md`；`source: "douyin"` 让默认目录是 `视频笔记/抖音/<日期>/`；用户指定「存到某主题 / 项目 / 批次」或要分组 / 分类时，把主题名传 `folder`（如「Rust 学习」→ `视频笔记/Rust 学习/`；笔记库按它分组），只传主题，不要传磁盘路径。**每次保存都必须传 `tags`（2–8 个标签 / 关键词 / 分类词，如 `["营销","定价","消费心理学"]`），不能省略或传空数组**；直接调用 `douyin_note` / `douyin_batch` / `douyin_collection` 落盘时也一样要传 `tags`。
 4. **原样例外**：只有用户说「原样 / 不要重构 / 只要素材 / 直接给 md」时，才跳过重构、直接交付 `douyin_note` 的原始 md。
 5. **降级**：逐字稿或画面文字取不到时，**学习笔记仍然产出**，缺失部分显式标注（如「逐字稿未取到：<原因>，本节依据文案与评论」）。
    **不得**把文案/评论当逐字稿编造；**不得**说"视频没有内容"。

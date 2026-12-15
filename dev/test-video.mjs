@@ -1294,7 +1294,7 @@ console.log('\n[19] 宿主层：youtube_collection 流水线（宿主桩 + 字�
     const p = env.tool.input_schema.properties || {};
     eq('schema 4 属性类型', [p.url && p.url.type, p.limit && p.limit.type, p.intervalMs && p.intervalMs.type, p.reset && p.reset.type],
       ['string', 'integer', 'integer', 'boolean']);
-    ok('required 空数组', Array.isArray(env.tool.input_schema.required) && env.tool.input_schema.required.length === 0);
+    eq('required 含 tags', env.tool.input_schema.required, ['tags']);
     const d = env.tool.description || '';
     ok('描述含字幕优先 / ASR / 只读', /字幕优先/.test(d) && /ASR/.test(d) && /只读/.test(d));
     ok('reset 描述写明不动 youtube:seen', /youtube:seen/.test(p.reset.description));

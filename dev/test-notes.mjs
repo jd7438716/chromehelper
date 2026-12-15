@@ -95,6 +95,28 @@ console.log('\n[3] sortNotes（newest / oldest / title / 非法回落 / 不原�
   eq('非数组', N.sortNotes(null, 'newest'), []);
 }
 
+// ═════════════ [3b] groupNotes ═════════════
+console.log('\n[3b] groupNotes（按目录分组 / 空目录 / 顺序 / 容错）');
+{
+  const list = [
+    { id: 'a', folder: '视频笔记/三先生', createdAt: 5 },
+    { id: 'b', folder: '视频笔记/抖音/2026-12-14', createdAt: 4 },
+    { id: 'c', folder: '视频笔记/三先生', createdAt: 3 },
+    { id: 'd', folder: '   ', createdAt: 2 },
+    { id: 'e', createdAt: 1 },
+  ];
+  const groups = N.groupNotes(list);
+  eq('分组数量与顺序（按首次出现）', groups.map((g) => g.key), ['视频笔记/三先生', '视频笔记/抖音/2026-12-14', '']);
+  eq('分组展示名（空目录 → 未分类）', groups.map((g) => g.label), ['视频笔记/三先生', '视频笔记/抖音/2026-12-14', '未分类']);
+  eq('组内保持原顺序', groups[0].notes.map((e) => e.id), ['a', 'c']);
+  eq('空白目录与缺字段归到同一「未分类」组', groups[2].notes.map((e) => e.id), ['d', 'e']);
+  ok('不修改原数组与条目', list.length === 5 && list[0].folder === '视频笔记/三先生');
+  eq('空数组 → []', N.groupNotes([]), []);
+  eq('非数组 → []', N.groupNotes(null), []);
+  eq('非对象条目跳过', N.groupNotes([null, { id: 'x', folder: 'T' }, 1]).map((g) => g.notes.map((e) => e.id)), [['x']]);
+  eq('分组成员带原始 folder（trim 后用于归组）', N.groupNotes([{ id: 'y', folder: '  T  ' }])[0].key, 'T');
+}
+
 // ═════════════ [4] sanitizeId ═════════════
 console.log('\n[4] sanitizeId（非法字符 / 限长 / 空回退）');
 {
@@ -130,9 +152,9 @@ console.log('\n[5] entryFrom（id / size / bytes / 字段合并 / 无 meta）');
   // AC1 双形态：module.exports 与 g.NOTES 同一套函数
   const require = createRequire(import.meta.url);
   const RN = require('../lib/notes.js');
-  const names = ['normalizeMeta', 'searchNotes', 'sortNotes', 'sanitizeId', 'entryFrom'];
-  ok('module.exports 五个函数齐全', names.every((k) => typeof RN[k] === 'function'));
-  eq('module.exports 导出键恰为 5 个', Object.keys(RN).sort(), names.slice().sort());
+  const names = ['normalizeMeta', 'searchNotes', 'sortNotes', 'groupNotes', 'sanitizeId', 'entryFrom'];
+  ok('module.exports 六个函数齐全', names.every((k) => typeof RN[k] === 'function'));
+  eq('module.exports 导出键恰为 6 个', Object.keys(RN).sort(), names.slice().sort());
 }
 
 // ═════════════ [6] store（createStore + 内存适配器）═════════════
@@ -276,6 +298,33 @@ function makeStoreStub(rows) {
   eq('[7] 非法 folder 不触发下载', saved.length, before);
 }
 {
+  // tags：数组 / 分隔字符串 / 去空去重去 # / 限长限量；下载 meta 与入库同一份
+  const full = await loadSandbox(['lib/douyin.js', 'lib/notes.js', 'lib/notes-store.js', 'lib/host-chrome.js'], HOST_ENV);
+  const puts = [];
+  const metas = [];
+  const store = makeStoreStub([]);
+  store.put = async (e) => { puts.push(e); };
+  full.NOTES_STORE = store;
+  const host = full.CHROME_HOST.makeHost({
+    now: () => Date.UTC(2026, 11, 14, 12, 0, 0),
+    saveNote: (t, f, m) => { metas.push(m); },
+  });
+  const save = host.tools.find((t) => t.name === 'save_note');
+  const run = (input) => save.run(Object.assign({ filename: 'tags.md', content: 'x' }, input));
+
+  await run({ tags: [' #营销 ', '定价', '营销', '', 'AI', 'ai', '   '] });
+  eq('[7] tags 归一：去空 / 去 # / 去重（大小写不敏感）', puts[puts.length - 1].tags, ['营销', '定价', 'AI']);
+  eq('[7] 下载 meta 与入库 tags 同口径', metas[metas.length - 1].tags, ['营销', '定价', 'AI']);
+  await run({ tags: '营销，定价、消费心理学；营销' });
+  eq('[7] tags 接受逗号 / 顿号 / 分号分隔字符串', puts[puts.length - 1].tags, ['营销', '定价', '消费心理学']);
+  await run({ tags: Array.from({ length: 20 }, (_, i) => 't' + i) });
+  eq('[7] tags 最多 12 个', puts[puts.length - 1].tags.length, 12);
+  await run({ tags: ['x'.repeat(40)] });
+  eq('[7] 单个标签最多 32 字', puts[puts.length - 1].tags[0].length, 32);
+  await run({});
+  eq('[7] 不传 tags 仍可保存（旧调用兼容）', puts[puts.length - 1].tags, []);
+}
+{
   // 入库失败：下载仍发生，结果行带中文原因
   const full = await loadSandbox(['lib/douyin.js', 'lib/notes.js', 'lib/notes-store.js', 'lib/host-chrome.js'], HOST_ENV);
   let saves = 0;
@@ -339,6 +388,7 @@ function makeStoreStub(rows) {
   ok('[7] note_list 可复制 id', listed.indexOf('[n1]') >= 0);
   ok('[7] note_list 大小', listed.indexOf('大小：2.0 KB') >= 0);
   ok('[7] note_list 显示目录', listed.indexOf('目录：视频笔记/抖音/2026-12-14') >= 0);
+  ok('[7] note_list 显示标签', listed.indexOf('标签：学习') >= 0);
   ok('[7] note_list newest 排序', listed.indexOf('[n1]') < listed.indexOf('[n2]'));
   const byFolder = await tool('note_list').run({ query: '通用/2026-12-13' });
   ok('[7] note_list 可按目录搜索', byFolder.indexOf('[n2]') >= 0 && byFolder.indexOf('[n1]') < 0);
@@ -367,6 +417,29 @@ function makeStoreStub(rows) {
   let delMiss = '';
   try { await tool('note_delete').run({ id: 'nope' }); } catch (e) { delMiss = e.message; }
   ok('[7] note_delete 不存在 → 中文报错', /没有 id/.test(delMiss));
+}
+
+// ═════════════ [8] 侧栏接线静态守卫（分组 / 多选 / 批量下载）═════════════
+console.log('\n[8] 侧栏接线（分组 / 多选 / 批量下载按钮 / 关闭清空选择）');
+{
+  const html = await readFile('sidepanel.html', 'utf8');
+  const js = await readFile('sidepanel.js', 'utf8');
+  ok('笔记库工具栏控件齐全',
+    ['id="noteSelectAll"', 'id="noteSelCount"', 'id="noteDownloadSelected"', 'id="noteClearSel"']
+      .every((s) => html.indexOf(s) >= 0));
+  ok('列表按目录分组（调用 groupNotes）', js.indexOf('api.groupNotes(rows)') >= 0);
+  ok('批量下载函数与按钮接线齐全',
+    js.indexOf('async function downloadSelectedNotes') >= 0 && js.indexOf("$('#noteDownloadSelected').onclick") >= 0);
+  ok('批量下载跳过正文未入库 / 为空', js.indexOf('entry.contentOmitted || !entry.content') >= 0);
+  ok('关闭笔记库时清空多选', js.indexOf("$('#notes').addEventListener('close'") >= 0 && js.indexOf('noteSelected.clear()') >= 0);
+  ok('笔记列表不拼 innerHTML（XSS 守卫）', js.indexOf('noteList.innerHTML') < 0);
+  ok('系统提示词要求每次保存给 tags', js.indexOf('每次保存笔记都必须给 tags') >= 0);
+  let skillsOk = true;
+  for (const f of ['skills/douyin-to-markdown.md', 'skills/bilibili-to-markdown.md', 'skills/youtube-to-markdown.md']) {
+    const md = await readFile(f, 'utf8');
+    if (md.indexOf('每次保存都必须传 `tags`') < 0) skillsOk = false;
+  }
+  ok('三份平台 skill 都要求保存时带 tags', skillsOk);
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

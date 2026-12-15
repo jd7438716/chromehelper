@@ -10,7 +10,7 @@
 
 ## 接手先看这 5 行
 
-- 当前版本 `0.9.6`，main 与 origin 同步；全部测试**实测绿**：3720 单测（18 套；含笔记库 109、命令面板 62、B 站 547、YouTube 797、页面录音 187、调试日志 49、失败语义 162） / 57 页面断言 / 33+17+27+40 四套 E2E
+- 当前版本 `0.9.6`，main 与 origin 同步；全部测试**实测绿**：3771 单测（18 套；含笔记库 133、命令面板 62、B 站 547、YouTube 797、页面录音 201、调试日志 49、失败语义 162） / 57 页面断言 / 33+17+27+40 四套 E2E
 - 想改东西：先读 **第 4 节铁律**（8 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
 - 改完验证：`第 6 节` 四套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
 - 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
@@ -38,7 +38,7 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（纯逻辑十八套，全部应绿：19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 379 + 176 + 109 + 547 + 187 + 49 + 162 = 3720）
+# 4. 验证没坏（纯逻辑十八套，全部应绿：19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 392 + 176 + 133 + 547 + 201 + 49 + 162 = 3771）
 node dev/test-compact.mjs    # 19
 node dev/test-skills.mjs     # 28（新增 bilibili-to-markdown 多一条解析断言）
 node dev/test-sessions.mjs   # 31
@@ -50,11 +50,11 @@ node dev/test-youtube-media.mjs # 104（页面取流：直链候选与续传 / R
 node dev/test-douyin.mjs     # 441（抖音：链接 / 短链 / 分享口令 / 宽容归一 / 笔记组装 / 图片白名单与封面 / 评论字段 / 统计「未取到」/ 文案清洗 / 页面话题承接 / 逐字稿三态纯函数 / 计数解析·短标题·评论清洗 / 图片内嵌 MIME·base64·data URI·渲染矩阵 / 水印判定与覆盖范围）
 node dev/test-douyin-page.mjs # 151（抖音页面注入层：登录墙 / 风控 / 页面自证身份 / 评论上下文 / world:'MAIN' / 无 SSR 时可见 DOM 富提取 / 封面白名单（含 og:image）/ 作者排除 self / 统计 DOM 解析 / 回复 isReply / 评论默认 30）
 node dev/test-douyin-collection.mjs # 242（收藏夹/合集批量：链接归一 / 进度续跑 / 全局去重 / 熔断 / 合集组装 / 页面枚举 / 工具层集成）
-node dev/test-douyin-transcript.mjs # 379（逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败分支 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与 5MB 体积 / 图片内嵌与 4MB 预算 / 水印段数记 0 与首行覆盖段）
+node dev/test-douyin-transcript.mjs # 392（逐字稿 + save_note + embedImages：未配置零请求 / 401·429·5xx·网络 / 202→轮询 done / 超时 / play_addr 白名单与身份 / 笔记成功+失败分支 / transcript:false 强制关 / auto 三态 / 后端地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与 5MB 体积 / 图片内嵌与 4MB 预算 / 水印段数记 0 与首行覆盖段）
 node dev/test-douyin-ocr.mjs # 176（画面 OCR：契约（三态 description + 合集默认关）/ 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done / 固定 180s 超时 / 截图白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / token 合规）
-node dev/test-notes.mjs     # 109（笔记库：纯函数 / 存储层（内存适配器）/ 宿主自动入库与 note_list·note_get·note_delete / 笔记目录）
+node dev/test-notes.mjs     # 133（笔记库：纯函数（含目录分组）/ 存储层（内存适配器）/ 宿主自动入库与 note_list·note_get·note_delete / 笔记目录 / 标签归一与必填约定）
 node dev/test-bilibili.mjs  # 547（B 站：链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级 / 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / 合集纯函数 + 列表枚举 + bili_collection 宿主集成 / skill 与文档）
-node dev/test-recorder.mjs  # 187（标签页录音：消息协议 / MediaRecorder 分片与停止 / 错误码 / 宿主接线 / 页面内 captureStream 路径 / 选 <video>·在播确认（含 ended 续播）·seek 后等缓冲·recordStop 复原选中元素）
+node dev/test-recorder.mjs  # 201（标签页录音：消息协议 / MediaRecorder 分片与停止 / 错误码 / 宿主接线 / 页面内 captureStream 路径 / 选 <video>·在播确认（含 ended 续播）·seek 后等缓冲·recordStop 复原选中元素）
 node dev/test-debug-log.mjs # 49（调试日志：脱敏（token / authorization / cookie / URL query）/ 环形缓冲与上限 / debug_* 工具与 Markdown 导出）
 node dev/test-errors.mjs    # 162（失败语义：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / 页范围·空批两码 / self_diag·debug_export 计数接线）
 ```
@@ -74,7 +74,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   ├─ lib/errors.js        失败语义：6 类 kind + 中文下一步（README 排障表与它同源，dev/test-errors.mjs 锁）
   ├─ lib/debug-log.js     本机调试日志：脱敏 / 环形缓冲（1000 内存 · 300 持久化）/ 时间线 / Markdown 导出
   ├─ lib/recorder.js      标签页录音协议：mime / 时长夹取 / 停止与错误码（纯函数）
-  ├─ lib/notes.js         笔记库纯函数：元信息归一 / 搜索 / 排序 / id 清洗
+  ├─ lib/notes.js         笔记库纯函数：元信息归一 / 搜索 / 排序 / 分组 / id 清洗
   ├─ lib/notes-store.js   笔记库存储层：IndexedDB（dsh-notes / notes）
   ├─ lib/cdp.js           DevTools 桥（chrome.debugger，命令白名单 + 空闲 60s 自动 detach）
   ├─ lib/page-fns.js      注入页面执行的函数（snapshotPage / elementMeta / clickElement /
@@ -132,7 +132,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 | **B 站** | `bili_info` / `bili_note`（另有 `bili_transcript` / `bili_ocr`） | `bili_collection`（合集 / 系列）、`bili_batch`（多 P） | 分 P 单页只处理 URL 指定的那一 P；番剧 / 课程不支持 |
 | **YouTube** | `video_transcript` / `video_note` | `youtube_collection`（播放列表） | 字幕优先；无字幕走后端 ASR；播放列表批量 |
 
-- **默认交付 = 学习笔记**（三平台同口径）：`*_note` 取原料 → 助手按 7 段骨架（一句话结论 / 概念卡 / 操作步骤 / 原理与公式 / 易错点 / 自测题 / 时间锚点）重构 → `save_note` 落盘；只有用户说「原样 / 不要重构 / 只要素材」才直接交付原始 md。
+- **默认交付 = 学习笔记**（三平台同口径）：`*_note` 取原料 → 助手按 7 段骨架（一句话结论 / 概念卡 / 操作步骤 / 原理与公式 / 易错点 / 自测题 / 时间锚点）重构 → `save_note` 落盘（`tags` 必填 + `folder` 分组）；只有用户说「原样 / 不要重构 / 只要素材」才直接交付原始 md。
 - **auto 规则**：`transcript` / `ocr` **未传 = 配了后端就开**（没配就零请求 + 正文提醒）；`false` 强制关、`true` 强制开；**合集批量的 OCR 默认关**（只有显式 `ocr:true` 才逐条请求，成本 × 条数）。
 - **不拿外部内容冒充**：视频内文字（逐字稿 + 画面文字）都取不到时只交素材笔记并在首行写 `⚠️ 视频内文字未取到`；详见 4.8。
 
@@ -155,7 +155,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 - **通用 `save_note`**（本次新增）：把助手重构的 Markdown（如学习笔记）保存成本地文件。挂在**同一个 `if (DOUYIN)` 闸门**内
   （不加载 `lib/douyin.js` → 24 条且没有 `save_note`；只加载 douyin → 31 条；侧栏真实形态 41 条，页内再补 3 个 = 44 条）。文件名只由 `sanitizeSaveFilename` 产出：
   取最后一段 → 删控制字符与 `<>:"|?*` → `..`→`.` → 去首尾空白/点 → 空名拒绝（`../../etc/passwd.md` → `passwd.md`）；
-  `content` 按 **UTF-8 字节**限 5 MB（手写 `utf8Bytes`，不依赖 TextEncoder）；`folder` 可指定主题目录（宿主清洗后 `视频笔记/<主题>/`），`source` 决定默认平台目录。
+  `content` 按 **UTF-8 字节**限 5 MB（手写 `utf8Bytes`，不依赖 TextEncoder）；`folder` 可指定主题 / 分组 / 分类目录（宿主清洗后 `视频笔记/<主题>/`），`source` 决定默认平台目录；**`tags` 必填**（2–8 个标签 / 关键词 / 分类词），宿主归一后写进笔记库。
   宿主没有 `saveNote` 回调时**返回**「宿主不支持保存」+ 前 200 字预览（不抛错）。
 - **图片内嵌 `douyin_note.embedImages`**（本次新增）：默认 **false**（零额外请求）；`true` 时宿主串行取封面（在前）与图集
   （`credentials:'omit'`、单张 8s 预算），只接受 `image/jpeg|png|webp|gif`，转 data URI 内嵌；**总上限 4MB**（按 data URI 长度累计），
@@ -341,7 +341,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 显式 `maxSeconds`（1–18000）也可一次录完整段长音频（5 小时 opus ≈ 54MB，仍在上传 60MiB 内；分段总耗时不变）。
 `record` 未传 / `false` 一律不录音；`douyin_batch` / `douyin_collection` 的条目没有该字段 → **批量不录音**。
 工具参数变化（无障碍/脚本调用面）：`douyin_transcript` 的 `input_schema` 新增可选 `record`（boolean）、`maxSeconds`（integer，1–18000，仅 record:true 生效）、
-`urls` / `concurrency`（多条并发）与 `segments`（长视频分段并行），既有 `url` / `maxWaitSec` 语义不变。
+`urls` / `concurrency`（多条批量；直链/转写并发、录音兜底串行占前台）与 `segments`（长视频分段；录音串行，分段不提速），既有 `url` / `maxWaitSec` 语义不变。
 
 **长音频与「缺尾」口径（2026-12-14）**：录音转写的轮询预算不再固定 600s，改按音频长度伸缩（`DOUYIN.recordPollBudget`：`max(180, 60+秒)`，上限 18000），
 避免长音频在转写侧被「等断」。同时**缺尾可判**：覆盖范围 vs 全长差 > 10s（`DOUYIN.RECORD_COMPLETE_TOLERANCE_SECONDS`）时，
@@ -349,41 +349,44 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 实测依据：第 59 集录满 232s 只回 14 段（到 01:32）、武大那条录满 275s 只回 21 段（到 02:18）——旧口径把这种半截稿当整段成功。
 夹取/判定全部在 `lib/douyin.js`（`clampRecordSeconds` / `recordPollBudget` / `coverageIncomplete` / `incompletenessText`），宿主只透传。
 
-**多标签页并发 + 标签页静音（2026-12-14）**：`douyin_transcript` 新增 `urls`（1–50 条）+ `concurrency`（1–100，默认 4）+ `segments`（2–20，长视频分段并行）。
-每条任务各自 `pickDouyinTab`（复用同 URL 的页，否则后台新开）→ 直链优先、失败且 `record:true` 才录；
-录音期间对**该标签页**调 `chrome.tabs.update({muted:true})`，结束后恢复原状态（本来就静音的页不动）——`captureStream` 取的是元素输出流，
-标签页静音位不影响音轨，只有元素 `muted` 会（recordStart 已处理）。并发上限 100（默认 4）：后端队列深度生产已放到 64、每分钟 600、转写小时桶 **0=不限**，
-实际并行度由 8 核 CPU 决定。
+**多条批量 + 录音可见性（2026-12-15 修复）**：`douyin_transcript` 的 `urls`（1–50 条）+ `concurrency`（1–100，默认 4）+ `segments`（2–20）。
+直链/转写可并发；**录音兜底串行占前台**（`withForegroundRecord`），因为同一 Chrome 窗口同一时刻只有一个活动标签页，
+多标签同时录音会互相把对方挤到后台，结果 0 字节/半截。此前「并行」实现按创建顺序只激活一次、
+复用页直接跳过 `ensureVideoPlayable`，且 `recordPoll` 不报告 `document.hidden`，导致问题被误归因为「页面没声音」。
+录音期间对该标签页 `chrome.tabs.update({muted:true})`，结束后恢复原状态（本来静音的页不动）。
 
-**后台标签页不加载播放器（2026-12-14 真机实测，Chrome 158）**：`chrome.tabs.create({active:false})` 开出来的抖音作品页 `document.hidden=true`，
-播放器**不初始化**（`<video>.readyState=0`、`duration=NaN`、title 空；不是被重定向到精选流——此前一次误判已更正）。
-激活该页后约 2.5s 就绪；被其它标签挤回后台后**音频仍继续出**，3 秒窗口内录制正常。
-因此录音路径统一加 `ensureVideoPlayable`：`recordProbe` 报 `hasVideo && duration===0` 时 `chrome.tabs.update({active:true})` 等就绪（16 轮 × 500ms 双保险），
-激活走**全局串行队列**（`playableQueue`）——多个任务同时激活会互相把对方挤回隐藏，谁都等不到 duration>0；
-抓数据路径（`pickDouyinTab` 不带 opts）不激活，避免抢焦点。真机验证脚本：`dev/probe-attach-record.mjs`（attach 现有 Chrome，只开/关自己的标签）。
+**后台标签页与可见性（2026-12-15 修订）**：`chrome.tabs.create({active:false})` 出的抖音页 `document.hidden=true`，
+播放器不初始化，甚至可能还没有 `<video>`（`hasVideo:false`）；复用的旧页也可能 `duration>0` 但正在后台。
+`recordProbe` 增加 `visible`；`ensureVideoPlayable` 在 `visible:false / hasVideo:false / duration:0` 时都先 `active:true` 等就绪（新建页与复用页都走）。
+`recordStart` 开录前与 seek 后再检查可见性，隐藏直接失败 `page-hidden`；`recordPoll` 也带 `visible`，宿主发现页面中途隐藏立即中止，不再上传半截音频。
+**结论**：此前 `dev/probe-attach-record.mjs` 的 3 秒并行探针不足以证明长录音可并行；单窗口多标签并行不可作为提速手段。
+真正并行/脱离实时成本需要后端浏览器（Playwright）或 MSE 音频截取方案（尚未实现）。
 
-
-**长视频分段并行（2026-12-14）**：`douyin_transcript({ url, record:true, segments:N })` 把一个长作品切成 N 段（2–20），
-每段先**串行** `openDouyinTab({ensurePlayable:true})` 各开一张页并激活一次等播放器就绪（隐藏页不加载播放器；并发激活会互相挤回隐藏，所以开页串行、录音并行）、
-`recordStart(rate,false,seekSec)` seek 到本段起点、并行录音 → 各自上传转写，最后按起点排序把 `start/end` 加上段偏移拼回整段（覆盖率分母仍是作品总时长）。
-每段时长按 **50MB 上传预算**（`DOUYIN.RECORD_SEGMENT_UPLOAD_MAX_SECONDS` ≈ 4.85 小时）切，所以永远不会撞 60MiB 硬顶；5 小时视频分 4 段，每段约 13.5MB。
-任一整段失败逐段报原因，全失败直接抛错（不拼半截稿）。
+**长视频分段（2026-12-15 修订）**：`douyin_transcript({ url, record:true, segments:N })` 把一个长作品切成 N 段（2–20），
+逐段开页、`recordStart(rate,false,seekSec)` seek 到起点（**显式 0 也走 seek**）、录音 → 上传转写，最后按起点排序拼回整段。
+**录音逐个串行**（每个段任务在 `withForegroundRecord` 内开页/激活/录音/关页）；分段只用于绕开单段预算，**不是提速方案**。
+段边界按名义终点裁剪多录的 2 秒，并丢弃高度重叠的同文本段；seek 未就绪直接失败 `record-seek-failed`，不再把错位内容按目标起点拼时间轴。
+每段按 **50MB 上传预算**（`DOUYIN.RECORD_SEGMENT_UPLOAD_MAX_SECONDS` ≈ 4.85 小时）切；任一整段失败逐段报原因，全失败直接抛错。
 `record` 未传 / `false` 一律不录音；`douyin_batch` / `douyin_collection` 的条目没有该字段 → **批量不录音**。
 
 **录音回执已可自证（2026-12-13）**：`recordStart` 按「`videoWidth > 0 && readyState >= 2` → `duration > 0` → 第一个 `<video>`」三级选元素
 （回执 `videoIndex` / `videoCount`，抖音作品页常有空占位 `<video>` 排在真播放器前面）；开录前**必须确认真的在播**
 （`playingConfirmed`，`currentTime` 前进 > 0.5 秒；`play()` 被拒 = `autoplay-blocked`，进度不动 = `not-playing`，两者都**不建录音器、不改页面**）；
 **入口即已播完（`ended`）时也会重新 `play()` 从头续播再确认**（否则对暂停元素 `captureStream` 只会拿到 0 帧，还把「没在播」误归因成「没声音」）。
-`fromStart` seek 后等 `seeking` 为假且 `buffered` 覆盖开头 ≥1 秒，等不到就降级为「从当前位置录」并如实标 `fromStart:false` / `notBuffered:true`（此时 `bufferedVerified:false`）。
-**0 字节四向归因**：`record-unconfirmed`（开录前没确认在播）/ `record-not-buffered`（开头没缓冲好）/ `record-page-gone`（录音中页面被关掉或跳走）/ `empty`（已确认在播且已缓冲仍 0 字节），
-四句互不相同且各带可执行「下一步」，不再用「可能刚开始就被停止」这类万能话术覆盖多种原因。
+`fromStart` seek 后等 `seeking` 为假且 `buffered` 覆盖开头 ≥1 秒；**显式 `seekSec≥0`（含 0）** 走同一套 seek。
+页面级 `recordStart` 在 seek 失败时仍如实回执 `notBuffered:true / seeked:false`（该函数按契约不改页面状态），由宿主决定：
+分段/续录（显式 seek）或明确 `fromStart` 时直接失败 `record-seek-failed`，不再降级录错位置。
+**0 字节/不可信归因**：`record-unconfirmed`（开录前没确认在播）/ `record-not-buffered`（开头没缓冲好）/ `record-page-gone`（录音中页面被关掉或跳走）/
+`page-hidden`（标签页在后台；开录前、中途都会拦）/ `empty`（已确认在播且已缓冲仍 0 字节），各带可执行「下一步」。
+录制中途 `recordPoll` 报 `visible:false` → 宿主丢弃已录字节并抛 `page-hidden`，不让半截音频冒充成功。
 「确认在播」有 **5 秒总预算**：`play()` 本身也被包住（媒体卡流时 `play()` 可长期 pending），等不到就按 `not-playing` 归因并复原暂停位，不会让工具调用永久挂起。
-**已知偏差**：`recordPoll` 仍取第一个 `<video>`（不在本单范围）→ 多 `<video>` 页面上轮询的 `currentTime` 可能来自占位元素，
-「到片尾即停」可能不触发，录制仍由 `maxSeconds` 收尾。`recordStop` 已改为**复原 `recordStart` 选中的那个元素**
-（`__DSH_REC.video`，缺省回退第一个），不会再把「用户正在看的那个」暂停/静音/改倍速。
+`recordStart` 在改了 muted/playbackRate 后的失败路径统一走 `fail()` 恢复（`no-capture` / `no-audio-track` / `no-recorder` / `recorder-failed`），
+`recordStop` 无 state 时只报 `missing`，不再把第一个 `<video>` 的倍速改回 1；每轮挂的 `ended` 监听会在 stop 时移除。
+`recordPoll` 改读 `__DSH_REC.video`（`recordStart` 选中的元素）并回传 `visible`，不再让占位 `<video>` 干扰「到片尾即停」。
 逐字稿侧：**单段 + ≤20 字 + 命中窄样式**（`字幕by…` / `字幕：by …` / `@某人 制作|出品|剪辑`）=「疑似画面水印」，
-按「段数：0（疑似仅识别到画面水印，判为无有效语音）」呈现（宁漏判、不误杀）；首行追加 `覆盖 00:00–02:39 / 全长 02:49`
-（只有录音回执带时长时才写「全长」），**覆盖 / 全长 ≥ 90% 才算完整**，不足要在笔记里标缺口、不得写「完整」；文件名统一 `<短标题> - <awemeId>.md`。
+按「段数：0（疑似仅识别到画面水印，判为无有效语音）」呈现（宁漏判、不误杀）；分段合并后若**每一段都命中**同一窄水印样式，也按纯水印判定。
+首行追加 `覆盖 00:00–02:39 / 全长 02:49`（只有录音回执带时长时才写「全长」），**缺尾 > 10 秒才标缺口**（不是 90% 比例阈值），
+不足要在笔记里标缺口、不得写「完整」；文件名统一 `<短标题> - <awemeId>.md`。
 命中水印时**笔记本身**也同口径：frontmatter `transcript: false` + `transcript_segments: 0`，正文只写「疑似仅识别到画面水印」且不写 `[mm:ss]` 分段行
 （否则完成度会数进 1 段，把水印笔记判成「完整」并在后续 `plan/reuse` 里被复用）。
 
@@ -393,12 +396,13 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 
 ### 3.2 笔记库（IndexedDB）
 
-每次保存笔记（`video_note` / `save_note` / `douyin_note` / `douyin_collection`）成功后，同一份 Markdown 与元信息
+每次保存笔记（`save_note` / `video_note` / `douyin_note` / `douyin_batch` / `douyin_collection` / `bili_note` / `bili_batch` / `bili_collection` / `youtube_collection`）成功后，同一份 Markdown 与元信息
 会自动写入侧栏同源的 **IndexedDB：数据库 `dsh-notes`、对象仓库 `notes`（keyPath `id`）**。本机保存，**不上传、不联网**，
 库里不存 token / cookie。同一 id（抖音作品优先用 awemeId，否则文件名）再保存 = 覆盖写，不堆重复条目。
 
-- 打开方式：侧栏顶栏 **📚**；可按标题 / 作者 / 标签 / 链接 / 目录搜索，点条目预览正文，四个操作：复制 / 重新下载 / 删除 / 关闭；重新下载写回条目记录的目录。
-- **笔记存放目录**（2026-12-14 新增）：宿主 `persistNote` 统一算 `meta.folder`——默认 `视频笔记/<平台>/<日期>/`（平台：抖音 / B站 / YouTube / 通用，日期按东八区），传 `folder` 主题则 `视频笔记/<主题>/`（最多 4 级，绝对路径 / `..` / 非法字符 / Windows 保留名均在宿主清洗）。侧栏用 `chrome.downloads.download({ filename: '视频笔记/…/x.md', conflictAction:'uniquify' })` 自动建目录（`manifest.json` 新增 `downloads` 权限）；API 不可用或建目录失败时回退原 `<a download>` 平铺到下载目录根并提示。`save_note` 另有 `source`（youtube / bilibili / douyin / generic）决定默认平台目录。笔记库条目多一个 `folder` 字段（旧条目为空 → 重新下载仍落下载目录根）；旧版本已平铺的文件不自动迁移。
+- 打开方式：侧栏顶栏 **📚**；可按标题 / 作者 / 标签 / 链接 / 目录搜索；列表按 `folder` **分组**（组头可折叠，组头复选框全选本组），行内复选框**多选**，工具栏「全选当前结果 / 清空 / 下载选中」可**批量下载**（逐条按各自 `folder` 写回目录，正文未入库 / 为空跳过并计数；目录回退时汇总提示一次，不逐条刷屏）；点条目预览正文，四个操作：复制 / 重新下载 / 删除 / 关闭；重新下载写回条目记录的目录。
+- **笔记存放目录**（2026-12-14 新增）：宿主 `persistNote` 统一算 `meta.folder`——默认 `视频笔记/<平台>/<日期>/`（平台：抖音 / B站 / YouTube / 通用，日期按东八区），传 `folder` 主题 / 分组 / 分类则 `视频笔记/<主题>/`（最多 4 级，绝对路径 / `..` / 非法字符 / Windows 保留名均在宿主清洗）。侧栏用 `chrome.downloads.download({ filename: '视频笔记/…/x.md', conflictAction:'uniquify' })` 自动建目录（`manifest.json` 新增 `downloads` 权限）；API 不可用或建目录失败时回退原 `<a download>` 平铺到下载目录根并提示。`save_note` 另有 `source`（youtube / bilibili / douyin / generic）决定默认平台目录。笔记库条目多一个 `folder` 字段（旧条目为空 → 重新下载仍落下载目录根）；旧版本已平铺的文件不自动迁移。
+- **标签 / 关键词**（2026-12-15 新增）：所有落盘笔记工具（`save_note` / `video_note` / `douyin_note` / `douyin_batch` / `douyin_collection` / `bili_note` / `bili_batch` / `bili_collection` / `youtube_collection`）都带 `tags`，schema 标为 required（2–8 个，数组或逗号 / 顿号分隔字符串都接受）；宿主 `normalizeNoteTags` 统一去空 / 去 `#` / 去重（大小写不敏感）/ 最多 12 个 / 每个最多 32 字后写入 IndexedDB 的 `tags`，`note_list` 与笔记库列表都会显示，搜索按标题 / 作者 / 标签 / 链接 / 目录匹配。系统提示第 12 条与三份平台 skill 都写明「每次保存必须传 tags」；旧调用不传仍可保存，只是没有标签。
 - 单条正文上限 **5 MB**（UTF-8 字节，与 `save_note` 同口径）；超限的笔记只存元信息（`contentOmitted: true`），
   列表里仍可搜到，但复制 / 重新下载会禁用。
 - **删除只删索引**：下载目录里的 `.md` 文件仍在，需要**手动删除**。
@@ -408,11 +412,11 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 - **输入框 `/` 与 `@`**：`/` 列出内置命令与已启用 Skill；`@` 按标题 / 作者 / 标签 / 链接 / 目录过滤笔记库并插入
   「引用笔记 <id>（<标题>）：」。`dev/test-commands.mjs` 62 项锁定前缀识别 / 过滤 / 插入文案 / 键盘互斥。
 - 入库失败**不影响下载**：下载先发生，入库异常只在工具结果行追加「（未入库：<原因>）」。
-- 测试：`node dev/test-notes.mjs`（纯函数 + 存储层内存适配器 + 宿主接线 + 笔记目录，109 项）。
+- 测试：`node dev/test-notes.mjs`（纯函数（含目录分组 `groupNotes`）+ 存储层内存适配器 + 宿主接线 + 笔记目录 + 标签归一 / 必填约定 + 侧栏接线静态守卫，133 项）。
 
 ### 3.3 画面 OCR（douyin_ocr / douyin_note.ocr）
 
-> **默认交付 = 学习笔记**：`douyin_note({ comments: 30 })`（逐字稿/OCR auto）→ 助手按 7 段骨架重构 → `save_note`；
+> **默认交付 = 学习笔记**：`douyin_note({ comments: 30, tags })`（逐字稿/OCR auto）→ 助手按 7 段骨架重构 → `save_note`（必带 `tags` + 可选 `folder` 分组）；
 > 用户说「原样 / 不要重构 / 只要素材」时直接交付原始 md。成本：逐字稿 ≈ 30 秒 / 4 分钟视频，OCR ≈ 10–20 秒 / 4 分钟（40 帧）。
 
 > 与逐字稿**同一个后端与 token**（`https://douyin-helper.xiaozhai.dev`），抽帧识别画面文字并给出关键截图地址。
@@ -792,7 +796,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 1. **真实站点实测**（最该做）：超复杂 DOM、广告/支付 SDK 层层嵌套、需要登录态的站点 —— 测试页覆盖不到，
    只能真人上手。发现的问题按第 8 节约定给可验证判据、补成 fixture。
-2. **CI**：3720 单测 + 4 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
+2. **CI**：3771 单测 + 4 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
    E2E 需要 Edge + `DEEPSEEK_API_KEY`，要么只本地跑，要么自托管 runner。
 3. **标签页分组（tab groups）**：未做，需加 `tabGroups` 权限（属于新能力，不是修 bug）。
 4. **全局快捷键**：`manifest` 没有 `commands` 字段，现在只能点工具栏图标开侧栏。
@@ -854,13 +858,13 @@ node dev/test-commands.mjs  # 62 项：/ 与 @ 命令面板（前缀识别 / 过
 node dev/test-douyin.mjs    # 441 项：抖音纯函数层（链接 / 归一 / 笔记 / 图片与封面 / 评论字段与清洗 / 话题承接 / 计数解析·短标题 / 逐字稿三态 / 图片内嵌 MIME·base64·data URI·渲染矩阵 / 水印判定与覆盖范围 / 水印笔记同口径）
 node dev/test-douyin-page.mjs # 151 项：抖音页面注入层（含可见 DOM 富提取与身份门 / 作者排除 self / 统计 DOM 解析 / 封面白名单（含 og:image）/ 回复 isReply / 评论默认 30 / 只读静态断言）
 node dev/test-douyin-collection.mjs # 242 项：收藏夹/合集批量（纯函数 / 假 DOM / 宿主桩）
-node dev/test-douyin-transcript.mjs # 379 项：逐字稿 + save_note + embedImages + 复用旧笔记（未配置 / 错误映射 / 轮询 / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / auto 三态 / 地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与 5MB / 4MB 内嵌预算 / plan:true 只读 / reuse 三态 / 完成度行 / 水印段数记 0 与首行覆盖段）
+node dev/test-douyin-transcript.mjs # 392 项：逐字稿 + save_note + embedImages + 复用旧笔记（未配置 / 错误映射 / 轮询 / 超时 / play_addr 白名单与身份 / 笔记成功+失败 / auto 三态 / 地址一致性 / douyin_info 三态 / 取消 / 文件名清洗与 5MB / 4MB 内嵌预算 / plan:true 只读 / reuse 三态 / 完成度行 / 水印段数记 0 与首行覆盖段）
 node dev/test-douyin-ocr.mjs # 176 项：画面 OCR（契约（三态 + 合集默认关）/ 未配置零请求 / 401·429·5xx·404 归因与请求形状 / 202→轮询 done / 固定 180s 超时 / 截图白名单与丢弃计数 / 笔记两节与 20 张上限 / douyin_note auto 两态·显式 false·显式 true 未配置·图文不适用 / token 合规）
-node dev/test-notes.mjs     # 109 项：笔记库纯函数 / 存储层（内存适配器）/ 宿主自动入库与 note_list·note_get·note_delete / 笔记目录
+node dev/test-notes.mjs     # 133 项：笔记库纯函数（含目录分组）/ 存储层（内存适配器）/ 宿主自动入库与 note_list·note_get·note_delete / 笔记目录 / 标签归一与必填约定
 node dev/test-bilibili.mjs  # 547 项：B 站（链接/BV/短链 / state 归一与身份 / 播放源白名单与优先级 / 评论清洗 / 笔记渲染 / 注入层 / 工具与后端 media_url+referer / 合集 / skill 文档）
 node dev/test-video.mjs     # 797 项：YouTube（URL / 字幕 XML / 语言选择 / 笔记组装 / player·caption·media 注入 / 合集流水线 / 视频内文字闸门与身份重取一次 / 三份 skill 硬规则）
 node dev/test-youtube-media.mjs # 104 项：YouTube 页面取流（直链候选与续传 / Range 与开头放行窗口 / 被拒换候选 / 上传兜底形状）
-node dev/test-recorder.mjs  # 187 项：标签页录音（消息协议 / MediaRecorder 分片与停止 / 错误码 / 宿主接线 / 页面内 captureStream / 选 <video>·在播确认（含 ended 续播）·seek 后等缓冲·recordStop 复原选中元素）
+node dev/test-recorder.mjs  # 201 项：标签页录音（消息协议 / MediaRecorder 分片与停止 / 错误码 / 宿主接线 / 页面内 captureStream / 选 <video>·在播确认（含 ended 续播）·seek 后等缓冲·recordStop 复原选中元素）
 node dev/test-debug-log.mjs # 49 项：调试日志（脱敏 / 环形缓冲与上限 / debug_* 工具与 Markdown 导出）
 node dev/test-errors.mjs    # 162 项：失败语义（6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / 页范围·空批两码）
 ```
@@ -929,7 +933,7 @@ version     0.9.6（manifest.json 与文档一致；发版统一 bump）
 dist/       38 个条目（35 个文件），约 1243 KB（1,272,937 字节；含 icons/ 四张图、offscreen.html/js、cdp.js / debug-log.js / recorder.js / errors.js、notes.js / notes-store.js、bilibili.js）
 工具数      makeHost().tools 实测：24（不加载 douyin / bilibili / video / notes，dev/test-host.mjs 锁）/ 30（只加载 bilibili）/ 31（只加载 douyin）/ 37（douyin + bilibili）/ 38（再 + video）/ 41（再 + 笔记库 = 侧栏真实形态）；
             侧栏再补 web_search / read_url / load_skill → 44 个基础工具；开发者模式再 +10（devtools_* 5 + debug_* 5）= 54
-测试        19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 379 + 176 + 109 + 547 + 187 + 49 + 162 = 3720 单测（18 套）；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
+测试        19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 392 + 176 + 133 + 547 + 201 + 49 + 162 = 3771 单测（18 套）；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
             （逐字稿与画面 OCR 只用桩，不联网；真机带 token 的端到端未验证）
 ```
 

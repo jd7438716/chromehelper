@@ -146,7 +146,7 @@ console.log('[1] 契约（工具注册 / schema 形状）');
   ok('douyin_info 不出现 ocr 参数（不改 DOUYIN_SCHEMA）', !('ocr' in ip) && !('ocrMaxFrames' in ip));
   ok('douyin_info 不出现 douyin_ocr 键', !('douyin_ocr' in ip));
   ok('douyin_note 不出现 douyin_ocr 键（只加参数，不嵌套工具）', !('douyin_ocr' in np));
-  eq('douyin_note required 仍为空', (env.tool('douyin_note').input_schema || {}).required, []);
+  eq('douyin_note required 含 tags', (env.tool('douyin_note').input_schema || {}).required, ['tags']);
   // AC1 / AC2：ocr 三态语义与成本写进 description；合集只追加 ocr / ocrMaxFrames（默认关）
   const noteOcr = (np.ocr && np.ocr.description) || '';
   ok('douyin_note.ocr description 写三态（未传/自动/false/true）',
@@ -159,8 +159,7 @@ console.log('[1] 契约（工具注册 / schema 形状）');
   const colOcr = (cp.ocr && cp.ocr.description) || '';
   ok('合集 ocr description 写默认关 + 批量',
     (colOcr.indexOf('默认 false') >= 0 || colOcr.indexOf('默认关') >= 0) && colOcr.indexOf('批量') >= 0);
-  ok('合集 required 仍为空', Array.isArray((env.tool('douyin_collection').input_schema || {}).required)
-    && (env.tool('douyin_collection').input_schema || {}).required.length === 0);
+  eq('合集 required 含 tags', (env.tool('douyin_collection').input_schema || {}).required, ['tags']);
 }
 
 /* ── [2] 未配置：零请求、零注入 ─────────────────────────────────────────────── */

@@ -178,13 +178,19 @@ requires: [browser_snapshot]
     </div>
   </dialog>
 
-  <!-- 笔记库（📚）：保存的笔记自动入库，可搜索 / 预览 / 复制 / 重新下载 / 删除索引
-       std: STD-108 | WCAG 2.2 — AA（新增 UI 控件）| 搜索框 aria-label、四个操作按钮有可见文本、删除二次确认
+  <!-- 笔记库（📚）：保存的笔记自动入库，可搜索 / 按目录分组 / 多选批量下载 / 预览 / 复制 / 重新下载 / 删除索引
+       std: STD-108 | WCAG 2.2 — AA（新增 UI 控件）| 搜索框 aria-label、组选/多选复选框都有可辨名称、按钮有可见文本、删除二次确认
        std: STD-107 | OWASP Top 10 2021 — A03 注入（XSS）| 列表/预览只由 sidepanel.js 用 textContent 填充，无模板拼接 -->
   <dialog id="notes" class="settings skills-dlg notes-dlg">
     <div class="settings-body">
       <h2>笔记库 <span class="ver" id="noteCount"></span></h2>
       <input type="search" id="noteSearch" placeholder="搜索标题 / 作者 / 标签 / 链接 / 目录" aria-label="搜索笔记（标题 / 作者 / 标签 / 链接 / 目录）" />
+      <div class="note-toolbar">
+        <label class="note-check"><input type="checkbox" id="noteSelectAll" /> 全选当前结果</label>
+        <span class="note-selcount" id="noteSelCount" role="status" aria-live="polite">已选 0 条</span>
+        <button id="noteDownloadSelected" type="button" disabled>下载选中</button>
+        <button id="noteClearSel" type="button" class="ghost" hidden>清空</button>
+      </div>
       <div id="noteList" class="skill-list note-list"></div>
       <div id="notePreview" class="note-preview"><pre id="notePreviewBody"></pre></div>
       <div class="note-actions">

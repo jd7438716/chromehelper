@@ -568,9 +568,9 @@ console.log('\n[7] 宿主层：工具注册 / 短链 / 身份 / 转写 / OCR / �
     eq('bili_info 只有 url / comments', Object.keys(info.properties).sort(), ['comments', 'url']);
     eq('bili_info required 为空', info.required, []);
     const note = loadHost().tool('bili_note').input_schema;
-    eq('bili_note required 为空', note.required, []);
-    eq('bili_note 9 个属性（含目录 folder）', Object.keys(note.properties).sort(),
-      ['comments', 'folder', 'ocr', 'ocrMaxFrames', 'p', 'saveNote', 'transcript', 'transcriptMaxWaitSec', 'url'].sort());
+    eq('bili_note required 含 tags', note.required, ['tags']);
+    eq('bili_note 10 个属性（含目录 folder / 标签 tags）', Object.keys(note.properties).sort(),
+      ['comments', 'folder', 'ocr', 'ocrMaxFrames', 'p', 'saveNote', 'tags', 'transcript', 'transcriptMaxWaitSec', 'url'].sort());
     eq('transcript / ocr / saveNote 是 boolean',
       [note.properties.transcript.type, note.properties.ocr.type, note.properties.saveNote.type],
       ['boolean', 'boolean', 'boolean']);
@@ -1125,7 +1125,7 @@ console.log('\n[11] 宿主层：bili_collection 流水线（宿主桩 + 虚拟�
     const p = env.tool.input_schema.properties || {};
     eq('schema 4 属性类型', [p.url && p.url.type, p.limit && p.limit.type, p.intervalMs && p.intervalMs.type, p.reset && p.reset.type],
       ['string', 'integer', 'integer', 'boolean']);
-    ok('required 空数组', Array.isArray(env.tool.input_schema.required) && env.tool.input_schema.required.length === 0);
+    eq('required 含 tags', env.tool.input_schema.required, ['tags']);
     const desc = env.tool.description || '';
     for (const w of ['默认不限量', '只读', '不点赞', '不收藏']) ok('描述含「' + w + '」', desc.indexOf(w) >= 0);
     ok('limit 描述：0 或省略 = 不限 / 上限 500', /0 或省略 = 不限/.test(p.limit.description) && /上限 500/.test(p.limit.description));
@@ -1443,7 +1443,8 @@ console.log('\n[14] 三新工具：注册 / schema / 闸门 / 未配置零外发
       const sc = env.tool(n).input_schema || {};
       const props = sc.properties || {};
       ok('AC1 ' + n + ' schema 含 url（string）', !!(props.url && props.url.type === 'string'));
-      ok('AC1 ' + n + ' required 为空数组', Array.isArray(sc.required) && sc.required.length === 0);
+      if (n === 'bili_batch') eq('AC1 ' + n + ' required 含 tags', sc.required, ['tags']);
+      else ok('AC1 ' + n + ' required 为空数组', Array.isArray(sc.required) && sc.required.length === 0);
     }
     const ocr = env.tool('bili_ocr').input_schema.properties;
     eq('AC1 ocrMaxFrames 是 integer', ocr.ocrMaxFrames && ocr.ocrMaxFrames.type, 'integer');

@@ -443,6 +443,8 @@ function loadPage(cfg) {
     querySelector: (sel) => (sel === 'video' ? video : null),
     querySelectorAll: (sel) => (sel === 'video' ? videos.slice() : []),
   };
+  if (c.visibilityState !== undefined) document.visibilityState = c.visibilityState;
+  if (c.hidden !== undefined) document.hidden = !!c.hidden;
   // 可选假时钟：setTimeout 立即触发 + Date.now 可推进（5 秒等待用例即时完成，避免测试变慢）
   const clock = c.clock || null;
   const sandbox = {
@@ -884,6 +886,71 @@ console.log('\n[12] recordStart：选对 <video> / 开录前确认在播 / fromS
     ok('[12.16] 未选中的第 1 个元素状态未被反向改写（不暂停/不静音/不改倍速）',
       env.videos[0].muted === false && env.videos[0].paused === false && env.videos[0].playbackRate === 1.5,
       JSON.stringify({ muted: env.videos[0].muted, paused: env.videos[0].paused, rate: env.videos[0].playbackRate }));
+  }
+
+  // [12.17] 可见性：隐藏页直接拒绝；hidden 时不建录音器、不动页面
+  {
+    const env = loadPage({ video: { muted: true, playbackRate: 1.5, paused: true }, visibilityState: 'hidden' });
+    const r = await env.PAGE.recordStart(1);
+    eq('[12.17] 隐藏页 → {__err:"page-hidden"}', r, { __err: 'page-hidden' });
+    eq('[12.17] 隐藏页不建 MediaRecorder', env.recordings.length, 0);
+    ok('[12.17] 隐藏页页面状态原样（muted / rate / paused）',
+      env.video.muted === true && env.video.playbackRate === 1.5 && env.video.paused === true,
+      JSON.stringify({ m: env.video.muted, r: env.video.playbackRate, p: env.video.paused }));
+  }
+
+  // [12.18] 改了 muted/rate 之后失败也要恢复（no-capture / no-audio-track / no-recorder）
+  {
+    const env = loadPage({ video: { muted: true, playbackRate: 1.5, paused: true, noCapture: true } });
+    const r = await env.PAGE.recordStart(1);
+    eq('[12.18] no-capture 返回可归因错误', r, { __err: 'no-capture' });
+    ok('[12.18] 失败后 muted / playbackRate / paused 都恢复原值',
+      env.video.muted === true && env.video.playbackRate === 1.5 && env.video.paused === true,
+      JSON.stringify({ m: env.video.muted, r: env.video.playbackRate, p: env.video.paused }));
+  }
+
+  // [12.19] recordProbe 暴露可见性（宿主据此决定是否激活）
+  {
+    const envHidden = loadPage({ video: { videoWidth: 720, readyState: 4, duration: 60 }, visibilityState: 'hidden' });
+    const ph = await envHidden.PAGE.recordProbe();
+    ok('[12.19] 隐藏页 probe 回 visible:false', ph.ok === true && ph.visible === false, JSON.stringify(ph));
+    const envVis = loadPage({ video: { videoWidth: 720, readyState: 4, duration: 60 }, visibilityState: 'visible' });
+    const pv = await envVis.PAGE.recordProbe();
+    ok('[12.19] 可见页 probe 回 visible:true', pv.ok === true && pv.visible === true, JSON.stringify(pv));
+  }
+
+  // [12.20] recordPoll 用 recordStart 选中的元素（不是首个占位 video），并带 visible
+  {
+    const env = loadPage({ videos: [{ duration: NaN, currentTime: 5 }, { duration: 60, currentTime: 3 }] });
+    const r = await env.PAGE.recordStart(1);
+    ok('[12.20] 选中第 2 个 video', r.ok === true && r.videoIndex === 1, JSON.stringify(r));
+    const p = await env.PAGE.recordPoll(1024);
+    ok('[12.20] poll 的 currentTime/duration 来自被选中的第 2 个元素',
+      p.ok === true && p.currentTime === 3 && p.duration === 60, JSON.stringify({ ct: p.currentTime, d: p.duration }));
+    ok('[12.20] poll 带 visible=true', p.visible === true, String(p.visible));
+    env.document.visibilityState = 'hidden';
+    const p2 = await env.PAGE.recordPoll(1024);
+    ok('[12.20] 页面转隐藏后 poll visible=false', p2.visible === false, String(p2.visible));
+  }
+
+  // [12.21] 显式 seekSec=0（fromStart=false）也必须归零；recordStop 无 state 不改倍速
+  {
+    const env = loadPage({ video: { paused: true, playbackRate: 1.5 } });
+    env.video.currentTime = 42;
+    const r = await env.PAGE.recordStart(1, false, 0);
+    ok('[12.21] 显式 seekSec=0 → currentTime 归零', r.ok === true && env.video.currentTime === 0, String(env.video.currentTime));
+    const env2 = loadPage({ video: { playbackRate: 1.5 } });
+    const none = await env2.PAGE.recordStop();
+    ok('[12.21] 没有录音 state 时 recordStop 不改倍速', none.missing === true && env2.video.playbackRate === 1.5,
+      JSON.stringify({ missing: none.missing, rate: env2.video.playbackRate }));
+  }
+
+  // [12.22] 回执 muted 必须反映真实值（元素被页面锁定为 muted=true 时不能谎报 false）
+  {
+    const env = loadPage({ video: { muted: true } });
+    Object.defineProperty(env.video, 'muted', { configurable: false, get() { return true; }, set() {} });
+    const r = await env.PAGE.recordStart(1);
+    ok('[12.22] muted 被锁定时回执仍为 muted=true', r.ok === true && r.muted === true, JSON.stringify({ ok: r.ok, muted: r.muted }));
   }
 
   // [12.12] 守卫：本任务不新增页面注入函数（PAGE 键数仍是 33）

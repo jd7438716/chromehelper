@@ -28,7 +28,7 @@ requires: [bili_info, bili_note, bili_transcript, bili_ocr, bili_batch, save_not
    5. **易错点**：视频里点名的坑，以及「看起来一样但结果不同」的地方。
    6. **自测题**：2–3 题，答案折叠 —— `<details><summary>答案</summary>` … `</details>`。
    7. **时间锚点索引**：`[mm:ss]` ↔ 小节标题，方便回看原视频。
-3. **落盘**：`save_note({ filename, content, source: "bilibili", folder? })`；`filename` 建议 `<短标题> - 学习笔记.md`；`source: "bilibili"` 让默认目录是 `视频笔记/B站/<日期>/`；用户指定「存到某主题 / 项目 / 批次」时把主题名传 `folder`（如「Rust 学习」→ `视频笔记/Rust 学习/`）。只传主题，不要传磁盘路径。
+3. **落盘**：`save_note({ filename, content, source: "bilibili", folder?, tags: ["主题","关键词",…] })`；`filename` 建议 `<短标题> - 学习笔记.md`；`source: "bilibili"` 让默认目录是 `视频笔记/B站/<日期>/`；用户指定「存到某主题 / 项目 / 批次」或要分组 / 分类时，把主题名传 `folder`（如「Rust 学习」→ `视频笔记/Rust 学习/`；笔记库按它分组），只传主题，不要传磁盘路径。**每次保存都必须传 `tags`（2–8 个标签 / 关键词 / 分类词，如 `["营销","定价","消费心理学"]`），不能省略或传空数组**；直接调用 `bili_note` / `bili_batch` / `bili_collection` 落盘时也一样要传 `tags`。
 4. **原样例外**：只有用户说「原样 / 不要重构 / 只要素材 / 直接给 md」时，才跳过重构、直接交付 `bili_note` 的原始 md。
 5. **降级**：逐字稿或画面文字取不到时，学习笔记**仍然产出**，缺失部分显式标注（如「逐字稿未取到：<原因>，本节依据简介与评论」）；不得把简介 / 评论当逐字稿编造，不得说「视频没有内容」。
 

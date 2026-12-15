@@ -27,7 +27,7 @@ requires: [video_note, video_transcript, save_note]
 1. `video_note({ url })`：`transcript` / `ocr` **不传 = auto**（设置里配了后端就自动带；没配就零外发、只在笔记里写一行提醒）。
    若返回里出现「上传兜底也失败：…」，按下面「失败时怎么解释」的口径处理：**说明无法生成学习笔记，只交付素材**，不重构、不编造。
 2. 读返回的 md（正文就是字幕/逐字稿 + 描述 + 画面文字 + 截图链接），按下面的骨架**重写**成学习笔记。
-3. `save_note({ filename: "<短标题> - 学习笔记.md", content, source: "youtube", folder? })` 保存；`source: "youtube"` 让默认目录是 `视频笔记/YouTube/<日期>/`；用户指定「存到某主题 / 项目 / 批次」时把主题名传 `folder`（如「Rust 学习」→ `视频笔记/Rust 学习/`）；最后报告文件名与缺失项。
+3. `save_note({ filename: "<短标题> - 学习笔记.md", content, source: "youtube", folder?, tags: ["主题","关键词",…] })` 保存；`source: "youtube"` 让默认目录是 `视频笔记/YouTube/<日期>/`；用户指定「存到某主题 / 项目 / 批次」或要分组 / 分类时，把主题名传 `folder`（如「Rust 学习」→ `视频笔记/Rust 学习/`；笔记库按它分组）；**每次保存都必须传 `tags`（2–8 个标签 / 关键词 / 分类词，如 `["营销","定价","消费心理学"]`），不能省略或传空数组**；直接调用 `video_note` / `youtube_collection` 落盘时也一样要传 `tags`；最后报告文件名与缺失项。
 
 7 段骨架（顺序固定，缺内容就写「未取到」并说明原因，不许编）：
 

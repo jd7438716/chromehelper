@@ -305,7 +305,7 @@ console.log('\n[7] 工具层集成（宿主桩）');
   eq('schema 六属性类型', [p.url && p.url.type, p.limit && p.limit.type, p.intervalMs && p.intervalMs.type,
     p.reset && p.reset.type, p.forgetSeen && p.forgetSeen.type, p.dedupe && p.dedupe.type],
   ['string', 'integer', 'integer', 'boolean', 'boolean', 'string']);
-  ok('required 为空数组', Array.isArray(schema.tool.input_schema.required) && schema.tool.input_schema.required.length === 0);
+  eq('required 含 tags', schema.tool.input_schema.required, ['tags']);
   for (const w of ['默认不限量', '只读', '不点赞', '不收藏']) ok('描述含「' + w + '」', (schema.tool.description || '').indexOf(w) >= 0);
   ok('C2 limit 描述：默认不限量 / 0 = 不限 / 上限 500',
     /默认不限量/.test(p.limit.description) && /0 或省略 = 不限/.test(p.limit.description) && /上限 500/.test(p.limit.description));
