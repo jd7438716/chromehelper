@@ -552,7 +552,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   - `POST /v1/transcribe|/v1/ocr|/v1/upload`：新增可选 `request_id`（同 token 同键返回已有 job，**不重复入队、不重复扣配额**，响应 `deduplicated:true`）；`/v1/transcribe` 另有可选 `label`。
   - 任务记录新增 `token_id`（Bearer token 指纹）、`request_id`、`label`、`resume`、`attempts`；`public()` 不含 `token_id`/`resume`，`summary()` 不含正文。
   - `resume` 只保存可恢复来源：**page_url（公开页）或上传临时文件路径**；签名媒体 URL 与 Referer/UA 不落盘。重启时 page_url 回队、upload 文件仍在则回队；不可恢复的明确 `failed: interrupted_by_restart`，不静默丢。
-  - 保留策略：`keep_jobs` 只裁剪终态任务；`queued/running` 永不裁剪。默认 `QUEUE_DEPTH=512`、`KEEP_JOBS=1000`；**生产 mf01 `.env` 需同步调大**，否则 300 条/200 条保留仍会撞旧值。
+  - 保留策略：`keep_jobs` 只裁剪终态任务；`queued/running` 永不裁剪。默认 `QUEUE_DEPTH=512`、`KEEP_JOBS=1000`；**2026-12-16 已部署到 mf01**（`.env` 512/1000、容器重建、nginx 放行新端点）。生产联调：画生《2D游戏制作技巧》第5集真实提交 → `done` 8 段/15.2s → 列表/保存成功。
 - **扩展**：
   - `douyin_transcript` 新增 `background` / `fresh` / `label` / `labels`。`background:true` 固定走后端 page_url，立即返回 jobId（不轮询/不开本机标签页/不录音）；必须给明确 `url/urls`，与 `engine:"local"` / `record:false` / `segments>1` 冲突会报错；单次最多 50 条，300 条=6×50。
   - page_url 模式生成确定性 `request_id = douyin:transcript:page:<awemeId>:zh`（`fresh:true` 加随机后缀）；前台 page_url 调用也带同一口径；同批按 awemeId 先去重。直接 play_addr / B 站 / YouTube / OCR 客户端本期不发 request_id（列表仍可见/可保存/可重试）。

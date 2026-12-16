@@ -465,6 +465,9 @@ node dev/probe-attach-record.mjs --video "<url>"        # 换别的作品
   # 回滚：恢复备份后同样用 up -d（不要 restart）
   cp .env.bak.<时间戳> .env && docker compose up -d
 
+- **2026-12-16 后台任务部署**：`QUEUE_DEPTH=512`、`KEEP_JOBS=1000`；镜像 `ecff7ca…`（回滚锚点
+  `douyin-helper:rollback-20261216114427`）；nginx 新增 `/v1/jobs` 与 `/v1/jobs/{id}/retry` 放行。
+  真实联调：画生《2D游戏制作技巧》第5集提交 → `done` 8 段/15.2s → 列表/保存成功。当前生效值见后端 `RUNBOOK.md` §30。
 - **2026-12-14 生产配置**：转写小时桶 `0`（不限）、`MAX_SECONDS=21600`（6h 媒体）、`JOB_TIMEOUT=21600`、`QUEUE_DEPTH=64`、`RATE_PER_MIN=600`；
   OCR 桶仍 `60/h`。同日把 `Settings.load()` 的小时配额改为 `minimum=0`（0=不限；以前会被夹成 1，写 0 反而更严）。
 - **镜像源 403 时的热补丁上线**（2026-12-14 遇到）：`docker compose build` 因 `docker.xuanyuan.me` 拉 `python:3.11-slim` 返回 403；
