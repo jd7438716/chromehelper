@@ -59,6 +59,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 | **抖音多链接批量** | 一次贴多个单作品链接 → **一份**系列笔记（目录 + 每条小节 + 未完成小节）；串行 + 间隔 ≥1.5s、按 awemeId 批内去重、断点续跑、单条失败不中断；**重跑前先 `plan:true`** 拿「可复用 / 需重取」清单给用户看，再问「复用还是重取」；`reuse` 未传 = auto（有**完整**旧笔记就直接用，不取数、不转写，只读本机笔记库），`false` 全部重取；**摘要第 2 行固定是「完成度」**（完整 / 缺逐字稿 / 图文 / 失败；断点复跑同样要报），「已保存 N 个文件」不等于完成——skill 与系统提示都写明：有缺失时不许说「全部完成」 |
 | **抖音逐字稿** | `douyin_transcript`：浏览器把播放直链发给你配置的抖音助手后端转写，2s 轮询返回带 `[mm:ss]` 的分段文本（约 30 秒 / 4 分钟视频）；直链取不到时**自动兜底**：页面内同源调 `/aweme/v1/web/aweme/detail/` 取 `play_addr`（输出标来源 `detail-api`），仍取不到可传 `record:true` **取音 → 转写**（默认 `engine:auto`：先让后端真实浏览器打开作品页读页面自己的签名详情、取音频-only 直链，约数秒，不占本机前台；失败再回退本地 `captureStream` 录音；`engine:local` 只本地、`engine:backend` 只后端不回退）；本地录音**从视频开头录**，实时 ≈ 视频时长，默认关；**后台新开的作品页不加载播放器**（`duration=0`），录音前会自动把它激活一次等就绪、录时再静音，焦点会闪一下；`maxSeconds` 不传 = 按视频时长、最长 **18000（5 小时）**（长播客一次录完）；录音转写的轮询预算按音频长度伸缩（1× 实时，最长 18000s），输出首行带「覆盖 … / 全长 …」，**缺尾 > 10s 会直接写「完整性：缺尾 mm:ss（…）· 建议重转写」**，不再把半截稿当整段成功）；`douyin_note` / `douyin_info` 的 `transcript` 是**默认 auto**（未传：设置里配了 token 就自动带；没配就不请求后端、笔记照常产出并提醒「未配置抖音助手后端」），`false` 强制关、`true` 强制开；后端地址默认 `https://douyin-helper.xiaozhai.dev`，需要先在 ⚙ 填 token，未配置/401/429/5xx/超时/没拿到播放地址/0 段全部中文可归因，失败时文案笔记照常产出 |
 | **抖音画面 OCR** | `douyin_ocr`（或 `douyin_note({ocr:true})`）：把播放直链发给同一个后端抽帧识别**画面文字**，返回 `[mm:ss]` 分段 + 关键截图地址（约 4 分钟 40 帧、10–20 秒）；**默认 auto**（配了后端 token 就自动带；没配就不请求、笔记正文写「画面文字：未配置后端，本次未生成」），`ocr:false` 可强制关；截图是后端 `/assets/` 的公开只读地址（只列 URL，不下载、不转存），笔记最多列 20 张；404（未部署）/401/429/5xx/超时全部中文可归因，失败时文案笔记照常产出 |
+| **后台任务（关电脑续跑）** | `douyin_transcript({background:true, url/urls})` 把任务提交给后端后**立即返回 jobId**（固定走后端 page_url 取音，不轮询、不开本机标签页、不录音）；单次 1–50 条，300 条分多次提交。同一视频重复提交按 `request_id` 复用已有任务，`fresh:true` 才强制重新转写。关闭 Chrome 后后端继续；下次打开侧栏点 **⏳ 后台任务** 看 `queued/running/done/failed`、筛选、加载更多、保存、重试，或用 `backend_jobs({action:"list|get|save|retry"})`。保存由宿主按 200 段分页拉完整结果并落笔记库，正文不进模型上下文。需要后端支持 `GET /v1/jobs`、`POST /v1/jobs/{id}/retry`、`request_id` 幂等；旧后端会明确提示升级 |
 | **抖音学习笔记（默认交付）** | 默认就按七段骨架（一句话结论 / 概念卡 / 操作步骤 / 原理与公式 / 易错点 / 自测题 / 时间锚点索引）**重构** → `save_note({ filename, content, source: "douyin", folder?, tags: [...] })` 落盘：`douyin_note({ comments: 30 })`（逐字稿/OCR auto）取原料后重构；只有用户说「原样 / 不要重构 / 只要素材」才直接交付原始 md。skill 明写两条禁令：不贴逐字稿原文、不编造视频没讲的步骤。图片可选 base64 内嵌（`douyin_note({embedImages:true})`，离线可看，4MB 上限） |
 | **B 站转笔记** | 单个 B 站视频作品 → Obsidian 风格 `.md`（frontmatter + 简介 / 数据 / 评论 + 可选 `## 逐字稿` / `## 画面文字` / `## 截图`）；**没有字幕接口（需 wbi 签名），统一走后端 ASR**：浏览器把播放直链 + `Referer` 发给同一个后端，约 30 秒 / 4 分钟视频；`transcript` / `ocr` 默认 auto（配了 token 才请求，没配就零外发 + 正文提醒）；文件名 `<标题> - <bvid>.md`，多 P 单页用 `?p=`（标题带 part），整条批量见 `bili_batch`；只读、一次一个作品；**身份不符（页面 BV ≠ 请求 BV）不落盘、不交付**；番剧 / 课程不支持 |
 | **笔记库** | 保存的笔记（视频/抖音/通用/合集）自动入库到本机 IndexedDB；**所有落盘工具（`save_note` / `*_note` / `*_batch` / `*_collection`）保存时都必须传 `tags`（2–8 个标签 / 关键词 / 分类词），并可用 `folder` 指定分组 / 分类目录**，两者都参与搜索；顶栏 📚 可搜索（标题/作者/标签/链接/目录），列表按 `folder` 目录**分组**（可折叠、组内全选），行内复选框**多选**，工具栏「全选当前结果 / 清空 / 下载选中」可**批量下载**（逐条按各自目录写回，跳过正文未入库/为空的条目）；还可预览、复制、单条重新下载、删除索引；单条正文上限 5 MB，超限只存元信息。**删除只删索引**，下载目录里的文件仍在，需要手动删除 |
@@ -96,7 +97,7 @@ preview 里 `chrome.*` 被 stub 掉，但 **agent 循环、工具、Skill、UI �
 
 | 模式 | 工具集 | 联网方式 | 费用 |
 |---|---|---|---|
-| **Agent** | **基础 44 个工具**：浏览器与页面 21（15 个 `browser_*` + `page_request` / `page_probe` / `page_wait` / `page_dom` / `self_diag` / `source_read`）+ 标签页录音 1（`tab_record`）+ 视频 3（`video_transcript` / `video_note` / `youtube_collection`）+ 抖音 7（`douyin_info` / `douyin_note` / `douyin_batch` / `douyin_collection` / `douyin_transcript` / `douyin_ocr` / `save_note`）+ B 站 6（`bili_info` / `bili_note` / `bili_collection` / `bili_transcript` / `bili_ocr` / `bili_batch`）+ 笔记库 3（`note_list` / `note_get` / `note_delete`）+ `web_search` / `read_url` / `load_skill`；开启「开发者模式」后再加 **10 个**（5 个 `devtools_*` + 5 个 `debug_*`），共 54 个 | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
+| **Agent** | **基础 45 个工具**：浏览器与页面 21（15 个 `browser_*` + `page_request` / `page_probe` / `page_wait` / `page_dom` / `self_diag` / `source_read`）+ 标签页录音 1（`tab_record`）+ 视频 3（`video_transcript` / `video_note` / `youtube_collection`）+ 抖音 8（`douyin_info` / `douyin_note` / `douyin_batch` / `douyin_collection` / `douyin_transcript` / `douyin_ocr` / `save_note` / `backend_jobs`）+ B 站 6（`bili_info` / `bili_note` / `bili_collection` / `bili_transcript` / `bili_ocr` / `bili_batch`）+ 笔记库 3（`note_list` / `note_get` / `note_delete`）+ `web_search` / `read_url` / `load_skill`；开启「开发者模式」后再加 **10 个**（5 个 `devtools_*` + 5 个 `debug_*`），共 55 个 | 自己调 REST `/v1/tools/search`、`/v1/tools/fetch` | 搜索 5 元/千次 |
 | **Chat** | 只有服务端工具 `deepseek_web_search` / `deepseek_read_url` | 模型在服务端搜索 | **免服务费**，只算 token |
 
 两种模式**硬隔离，不能混用**。这是实测结论，和文档里"可以混用"不一致：Chat Completions 里混装服务端搜索 + 自定义工具会**静默丢弃**服务端搜索；Anthropic 端点上虽然返回 200，但一旦本轮触发深度搜索，模型视野被子搜索工具占据、自定义工具被遮蔽。
@@ -266,7 +267,7 @@ requires: [browser_snapshot, web_search]
 
 ## 开发与测试
 
-> 版本：当前工作区 `0.9.6`（`manifest.json` 与侧栏标题一致）；工具数、单测套数与断言数见本节与「现状」，改动后请同步。
+> 版本：当前工作区 `0.9.7`（`manifest.json` 与侧栏标题一致）；工具数、单测套数与断言数见本节与「现状」，改动后请同步。
 
 ```powershell
 node dev/build.mjs           # 产出 dist/（只复制扩展真正需要的文件）
@@ -289,6 +290,7 @@ node dev/test-bilibili.mjs   # B 站：链接/BV/短链 / state 归一与身份 
 node dev/test-recorder.mjs   # 标签页录音：消息协议 / MediaRecorder 分片 / 停止与错误码 / 宿主接线 / 页面内 captureStream 路径 / 选 <video>·在播确认（含 ended 续播）·seek 后等缓冲·recordStop 复原选中元素 / 隐藏页与失败态恢复 / 失败释放捕获流（203 项）
 node dev/test-debug-log.mjs  # 本机调试日志：脱敏（token/authorization/cookie/query）/ 环形缓冲 / debug_* 工具与导出（49 项）
 node dev/test-errors.mjs     # 失败语义统一：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / self_diag·debug_export 计数接线（162 项）
+node dev/test-backend-jobs.mjs # 后台任务：background 立即返回 / request_id 幂等 / 同批去重 / 健康检查不负缓存 / 列表分页 / 453 段完整保存 / OCR / retry / 旧后端 404 / UI 接线（58 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 node dev/probe-douyin-detail.mjs 9222  # 真机探针：作品页内同源详情接口能否取到 play_addr（只读；port 缺省依次试 9222/9223）
 node dev/probe-attach-record.mjs   # 真机 attach 现有 Chrome：验证 seek 后能录、双标签并行（只开/关自己的标签；前置见 §attach）
@@ -308,6 +310,7 @@ powershell -File dev/start-edge.ps1 -Fresh     # 打印 pid 与调试端口（�
 node dev/e2e-frames.mjs 9333                   # 跨域 iframe：33 项，不调模型、免费
 node dev/e2e-windows.mjs 9333                  # 跨窗口：17 项，不调模型、免费
 node dev/e2e-video.mjs 9333                    # YouTube 字幕 → 笔记：27 项，不调模型、免费
+node dev/e2e-jobs.mjs 9333                     # 后台任务 dialog：列表/筛选/加载更多/保存/重试/重开：18 项，不调模型、免费
 node dev/e2e-edge.mjs 9333                     # 模型端到端：40 项，真实调 DeepSeek
 taskkill /PID <pid> /T /F                      # 用完关掉
 ```
@@ -363,7 +366,7 @@ node dev/probe-attach-record.mjs --video "<url>"        # 换别的作品
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕端到端 27/27（`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，待下一 leaf 更新，见 knownConflicts）、**3785 项单测**全通过（18 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact）
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕 E2E 本次 16/27（上游 `timedtext` 空内容/PO token；`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，见 knownConflicts）、**3843 项单测**全通过（19 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact / backend-jobs）、**后台任务 E2E 18 项**（真 Edge 扩展页：列表/筛选/加载更多/保存/重试/重开）
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**

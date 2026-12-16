@@ -17,6 +17,7 @@
       <button id="btnNew" class="icon-btn" title="新对话">＋</button>
       <button id="btnSessions" class="icon-btn" title="历史对话">☰</button>
       <button id="btnNotes" class="icon-btn" title="笔记库">📚</button>
+      <button id="btnJobs" class="icon-btn" title="后台任务">⏳</button>
       <button id="btnSkills" class="icon-btn" title="Skills">✦</button>
       <button id="btnSettings" class="icon-btn" title="设置">⚙</button>
     </div>
@@ -198,6 +199,29 @@ requires: [browser_snapshot]
         <button id="noteRedownload" type="button">重新下载</button>
         <button id="noteDelete" type="button" class="danger">删除</button>
         <button id="noteClose" type="button" class="ghost">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 后台任务（⏳）：后端是事实源；关闭 Chrome 后后端继续，下次打开在这里刷新/保存/重试 -->
+  <dialog id="jobs" class="settings skills-dlg jobs-dlg">
+    <div class="settings-body">
+      <h2>后台任务 <span class="ver" id="jobCount"></span></h2>
+      <p class="note">关闭 Chrome 或电脑后，后端会继续处理已提交的任务。下次打开点「刷新」查看。任务按当前配置的后端 token 隔离；列表只显示摘要，保存时由本地宿主取回完整结果并写入下载目录/笔记库。</p>
+      <div class="note-toolbar">
+        <select id="jobFilter" aria-label="按任务状态筛选">
+          <option value="">全部</option>
+          <option value="queued">排队</option>
+          <option value="running">运行中</option>
+          <option value="done">完成</option>
+          <option value="failed">失败</option>
+        </select>
+        <button id="jobRefresh" type="button">刷新</button>
+        <button id="jobMore" type="button" class="ghost" hidden>加载更多</button>
+      </div>
+      <div id="jobList" class="skill-list job-list"></div>
+      <div class="note-actions">
+        <button id="jobClose" type="button" class="ghost">关闭</button>
       </div>
     </div>
   </dialog>

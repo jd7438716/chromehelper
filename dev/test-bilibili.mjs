@@ -560,7 +560,7 @@ console.log('\n[7] 宿主层：工具注册 / 短链 / 身份 / 转写 / OCR / �
   // 工具注册：独立闸门（基础 24 = 21 + page_wait / page_dom + tab_record）
   eq('只加载 bilibili → 30 个工具', loadHost().host.tools.length, 30);
   eq('不带 bilibili / douyin → 24 个工具', loadHost({ bilibili: false, douyin: false }).host.tools.length, 24);
-  eq('douyin + bilibili → 37 个工具', loadHost({ douyin: true }).host.tools.length, 37);
+  eq('douyin + bilibili → 38 个工具（douyin + backend_jobs）', loadHost({ douyin: true }).host.tools.length, 38);
   ok('bili_info / bili_note 已注册', ['bili_info', 'bili_note'].every((n) => !!loadHost().tool(n)));
 
   {
@@ -1755,8 +1755,8 @@ console.log('\n[16] 文档与静态守卫：README / skill / 文案单源 / name
 {
   const readme = await readFile('README.md', 'utf8');
   ok('AC7 README 写「B 站 6（」', readme.indexOf('B 站 6（') >= 0);
-  ok('AC7 README 写「基础 44 个工具」', readme.indexOf('基础 44 个工具') >= 0);
-  ok('AC7 README 写「共 54 个」', readme.indexOf('共 54 个') >= 0);
+  ok('AC7 README 写「基础 45 个工具」', readme.indexOf('基础 45 个工具') >= 0);
+  ok('AC7 README 写「共 55 个」', readme.indexOf('共 55 个') >= 0);
   ok('AC7 README 工具表三行（bili_transcript / bili_ocr / bili_batch）',
     [/^\| `bili_transcript` \|/m, /^\| `bili_ocr` \|/m, /^\| `bili_batch` \|/m].every((re) => re.test(readme)));
   const pLine = /^.*\*\*B 站分 P\*\*.*$/m.exec(readme);

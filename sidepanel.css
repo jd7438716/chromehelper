@@ -445,3 +445,35 @@ button.ghost:hover { background: var(--bg-sunken); }
 .note-actions button:disabled { opacity: 0.5; cursor: default; }
 .note-actions button.danger { color: var(--danger); }
 .note-actions button.ghost { background: transparent; }
+
+/* 后台任务（⏳）：复用 .skill-list / .skill-row 的列表骨架，补状态与动作 */
+.jobs-dlg { width: min(500px, calc(100vw - 28px)); }
+.jobs-dlg .note-toolbar select {
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+}
+.job-list { max-height: 360px; }
+.job-row { align-items: flex-start; }
+.job-row .sname { flex-wrap: wrap; }
+.job-row .sdesc { -webkit-line-clamp: 3; }
+.job-row .acts { flex-wrap: wrap; justify-content: flex-end; }
+.job-row .acts button { font-size: 11.5px; padding: 3px 7px; }
+.job-status {
+  display: inline-block;
+  font-size: 10.5px;
+  line-height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-sunken);
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+.job-status.running { color: var(--accent); }
+.job-status.done { color: #2f8f5b; }
+.job-status.failed { color: var(--danger); }
+.job-status.queued { color: var(--fg-faint); }

@@ -156,7 +156,7 @@ console.log('[0] 契约（工具注册 / schema 形状）');
   const env = loadHost();
   // 新增 douyin_ocr（AC1）：22 → 23（21 + save_note + douyin_ocr）；工具名集合同步加 douyin_ocr
   // 新增 douyin_batch（R3）：抖音工具 +1 → 30（23 + douyin_batch + 4 页面取数 + page_wait/page_dom）
-  eq('DOUYIN 载入后工具数 31（24 + 6 页面取数 + tab_record）', env.host.tools.length, 31);
+  eq('DOUYIN 载入后工具数 32（24 + 6 页面取数 + tab_record + backend_jobs）', env.host.tools.length, 32);
   const names = env.host.tools.filter((x) => /^douyin_/.test(x.name)).map((x) => x.name).sort();
   eq('抖音工具集', names, ['douyin_batch', 'douyin_collection', 'douyin_info', 'douyin_note', 'douyin_ocr', 'douyin_transcript']);
   // AC1/AC2：save_note 与抖音工具同一闸门；schema 形状锁定
@@ -1422,8 +1422,13 @@ console.log('[15] 详情接口兜底（detail-api）+ record 三态（录音兜�
     const hz = envBackend.state.fetchCalls.find((c) => String(c.u).endsWith('/healthz')) || { u: '', i: {} };
     eq('15.3l 先问 healthz', hz.u, BASE + '/healthz');
     const ph = envBackend.state.fetchCalls.find((c) => c.u === BASE + '/v1/transcribe') || { i: {} };
-    eq('15.3l backend 提交体是 {page_url, lang}', JSON.parse(ph.i.body || '{}'),
-      { page_url: 'https://www.douyin.com/video/' + ID, lang: 'zh' });
+    eq('15.3l backend 提交体是 page_url + 幂等键 + label', JSON.parse(ph.i.body || '{}'),
+      {
+        page_url: 'https://www.douyin.com/video/' + ID,
+        lang: 'zh',
+        request_id: 'douyin:transcript:page:' + ID + ':zh',
+        label: ID,
+      });
 
     const envLocal = loadHost({
       withVideo: true,
@@ -1815,7 +1820,7 @@ console.log('[16] 复用旧笔记：plan:true 只读 / auto 复用 / reuse:false
     eq('16.9 reuse 是 boolean', (bp.reuse || {}).type, 'boolean');
     eq('16.9 plan 是 boolean', (bp.plan || {}).type, 'boolean');
     eq('16.9 required 仍是 [urls, tags]', (env.tool('douyin_batch').input_schema || {}).required, ['urls', 'tags']);
-    eq('16.9 工具数不变（只加参数）', env.host.tools.length, 31);
+    eq('16.9 工具数增加到 32（新增 backend_jobs）', env.host.tools.length, 32);
     ok('16.9 batch description 写明「完成度」是汇报口径',
       String(env.tool('douyin_batch').description).indexOf('返回里的「完成度」行是汇报口径') >= 0);
     ok('16.9 note description 写明「完成度」是汇报口径',

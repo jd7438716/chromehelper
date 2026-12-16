@@ -3,14 +3,14 @@
 > 给接手这个项目的下一个 session / 下一个人的**自包含**说明。
 > 看完这份就能开始改，不需要原会话的上下文。
 >
-> 最后更新：2026-12-12（0.9.6：YouTube 页面取流（`youtubeMedia` 优先读页面 `ytInitialPlayerResponse`、直链分块续传 + 换候选）、标签页录音改**页面内 `captureStream()`**（`tab_record`，无需授权）、DevTools 桥 `lib/cdp.js` + 本机调试日志 `lib/debug-log.js`（`debug_*` 五件）、`page_wait` / `page_dom` / `self_diag` / `source_read`、B 站合集与 YouTube 播放列表批量）。**默认策略变更**：抖音笔记默认 auto 逐字稿 + auto 画面 OCR，学习笔记为默认交付；合集 OCR 默认关。扩展版本 `0.9.6`。
+> 最后更新：2026-12-16（0.9.7：**后台任务（关电脑续跑）**—— 抖音 page_url 后台提交、`request_id` 幂等、后端任务列表/分页/重试/重启恢复、侧栏 ⏳ 后台任务 + `backend_jobs` 工具；推荐队列 512 / 终态保留 1000。上一版 0.9.6：YouTube 页面取流、页面内 `captureStream()` 录音、DevTools 桥 + 本机调试日志、B 站合集与 YouTube 播放列表批量）。扩展版本 `0.9.7`。
 > 文中行号与数字会随代码漂移 —— 改动后请顺手更新对应位置和第 7 节。
 
 ---
 
 ## 接手先看这 5 行
 
-- 当前版本 `0.9.6`，main 与 origin 同步；全部测试**实测绿**：3785 单测（18 套；含笔记库 133、命令面板 62、B 站 547、YouTube 797、页面录音 203、调试日志 49、失败语义 162） / 57 页面断言 / 33+17+27+40 四套 E2E
+- 当前版本 `0.9.7`；本次实测绿：3843 单测（19 套；含笔记库 133、命令面板 62、B 站 547、YouTube 797、页面录音 203、调试日志 49、失败语义 162、后台任务 58）+ 后端 pytest 285 + 后台任务真 Edge E2E 18；既有 E2E 重跑：跨域 frame 33、跨窗口 17 全绿；YouTube 字幕 16/27（上游 timedtext 空内容/PO token + 已登记的无字幕失效组）；`e2e-edge` 40 项未重跑（会真实调模型）
 - 想改东西：先读 **第 4 节铁律**（8 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
 - 改完验证：`第 6 节` 四套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
 - 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
@@ -38,7 +38,7 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（纯逻辑十八套，全部应绿：19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 404 + 176 + 133 + 547 + 203 + 49 + 162 = 3785）
+# 4. 验证没坏（纯逻辑十九套，全部应绿：19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 404 + 176 + 133 + 547 + 203 + 49 + 162 + 58 = 3843）
 node dev/test-compact.mjs    # 19
 node dev/test-skills.mjs     # 28（新增 bilibili-to-markdown 多一条解析断言）
 node dev/test-sessions.mjs   # 31
@@ -57,6 +57,7 @@ node dev/test-bilibili.mjs  # 547（B 站：链接/BV/短链 / state 归一与�
 node dev/test-recorder.mjs  # 203（标签页录音：消息协议 / MediaRecorder 分片与停止 / 错误码 / 宿主接线 / 页面内 captureStream 路径 / 选 <video>·在播确认（含 ended 续播）·seek 后等缓冲·recordStop 复原选中元素）
 node dev/test-debug-log.mjs # 49（调试日志：脱敏（token / authorization / cookie / URL query）/ 环形缓冲与上限 / debug_* 工具与 Markdown 导出）
 node dev/test-errors.mjs    # 162（失败语义：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / 页范围·空批两码 / self_diag·debug_export 计数接线）
+node dev/test-backend-jobs.mjs # 58（后台任务：background 立即返回 / request_id 幂等 / 同批去重 / 健康检查不负缓存 / 列表分页 / 453 段完整保存 / OCR / retry / 旧后端 404 / UI 接线）
 ```
 
 真浏览器端到端见第 6 节（需要额外起 Edge 实例）。
@@ -112,7 +113,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 
 | 脚本 | 状态 |
 |---|---|
-| `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `e2e-windows.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
+| `build.mjs` `serve.mjs` `e2e-edge.mjs` `e2e-frames.mjs` `e2e-windows.mjs` `e2e-video.mjs` `e2e-jobs.mjs` `test-*.mjs` `fixtures/` | 活的，见第 6 节 |
 | `make-icons.py` | 生成 `icons/`：默认 `--variant flatpin2`（双色：蓝底 + 白色四叶风车 + 白木棍把手），另有 `flatbubble` / `flatpin` / `pinwheel` / `bubble` 变体，`--preview` 出 16/32/48/128 对比图 |
 | `start-edge.ps1` | 起独立 Edge 给 E2E 用（只开调试端口，扩展由脚本装载） |
 | `ext-id.mjs` | 取扩展 id + 确认扩展页真能用（SW 休眠 / 被浏览器阻止都靠它兜底） |
@@ -139,10 +140,10 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 - **Agent 模式**：15 个浏览器工具（snapshot/click/double_click/hover/mouse/drag/type/press_key/select_text/
   scroll/list_tabs/switch_tab/open_tab/close_tab/navigate）+ 页面取数 6（`page_request` / `page_probe` / `page_wait` /
   `page_dom` / `self_diag` / `source_read`）+ `tab_record`（录页面声音）+ `video_transcript` / `video_note` / `youtube_collection`
-  + `douyin_info` / `douyin_note` / `douyin_batch` / `douyin_collection` / `douyin_transcript` / `douyin_ocr` / `save_note`
+  + `douyin_info` / `douyin_note` / `douyin_batch` / `douyin_collection` / `douyin_transcript` / `douyin_ocr` / `save_note` / `backend_jobs`
   + `bili_info` / `bili_note` / `bili_collection` / `bili_transcript` / `bili_ocr` / `bili_batch`
   + 笔记库 `note_list` / `note_get` / `note_delete`
-  + `web_search` / `read_url` / `load_skill`（基础 44 个；开发者模式再 +10 = 54）
+  + `web_search` / `read_url` / `load_skill`（基础 45 个；开发者模式再 +10 = 55）
 - **抖音转笔记**（本次新增）：`douyin_info` 只读报告（文案 / 话题 / 数据 / 图文图片链接 / 公开评论），
   `douyin_note` 落成 Obsidian 风格 `.md`；一次一个作品、不传 cookie、评论只从页面 DOM 收集。
   **身份规则**：DOM 兜底必须由页面自证身份（canonical > og:url > pathname > 页面数据 id）；取不到即 `unverified`，不交付；
@@ -246,8 +247,8 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   枚举是 `PAGE.youtubePlaylistIds`（隔离世界读 DOM，返回 listId）。**工具挂在 `if (VIDEO)` 闸门** —— 不加载 `lib/video.js` 时
   不注册，`dev/test-host.mjs` 的 `tools.length === 24` 断言不变。
 - **工具数分档**（`makeHost().tools` 实测，不含侧栏另加的 3 个）：无可选模块 **24**（`test-host` 断言） / 仅 bilibili **30** /
-  douyin **31** / douyin+bilibili **37** / 再 + video **38** / 侧栏真实形态（再 + 笔记库）**41**；
-  侧栏页再补 `web_search` / `read_url` / `load_skill` → **44 个基础工具**，开发者模式再 +10（`devtools_*` 5 + `debug_*` 5）= **54**。
+  douyin **32**（含 `backend_jobs`） / douyin+bilibili **38** / 再 + video **39** / 侧栏真实形态（再 + 笔记库）**42**；
+  侧栏页再补 `web_search` / `read_url` / `load_skill` → **45 个基础工具**，开发者模式再 +10（`devtools_*` 5 + `debug_*` 5）= **55**。
   两个合集工具都只读：不点赞 / 投币 / 收藏 / 关注 / 订阅 / 发评论。
 - **Chat 模式**：服务端联网搜索（`deepseek_web_search`，**免服务费**）
 - **Skill**：渐进式披露（prompt 里只放名字+何时用，正文靠 `load_skill` 取）；粘贴导入 / URL 拉取 / 导出 / 启停；内置 6 个（含 `youtube-to-markdown` / `douyin-to-markdown` / `bilibili-to-markdown`）
@@ -402,6 +403,25 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
 失败语义覆盖 401 / 429 / 5xx / 超时 / 没拿到播放地址 / 0 段，文案笔记一律照常产出。brief 证据：真实样本 34 段 / `elapsed≈30009ms`；
 本仓测试全部用桩（不联网），**真机带 token 的端到端没有验证**。
 
+**并发与长视频实测（来自 2026-12-15 的三先生处理日志，外部会话记录；其中「重复提交 / 健康检查负缓存 / jobId 不落盘」已在 0.9.7 修复，见 §3.7）**
+
+- **并发**：并发 5 + 长视频的 9 条只有 2 条成功；同一批失败的 7 条降到并发 3 + `maxWaitSec 600` 后 7/7 成功。
+  更早的短视频批次并发 4 的 7 条、并发 5 的 8 条都成功（约 2 分钟）——所以 3 只是「含长视频时的稳定档位」，
+  根因是长视频占住后端队列，不是平台硬限制。
+- **长视频单独串行**：日志里 >15 分钟改为单条；25:04 / 218 段约 203s、24:41 / 211 段约 360s、52:51 / 453 段约 425s。
+  单条 52 分钟时后端其实跑完了（返回头是 `覆盖 00:00–52:51 / 453 段`），但工具输出体量超出模型上下文，
+  只看到 00:00–29:32；批量 7/7 成功时输出在 3/7 处被截断，已成功的 80/81/82/84/85 后来又被重新转写。
+  **任务成功 ≠ 结果能完整交付**，需要按 jobId 分页取回或直接落盘，不能只靠一次工具输出。
+- **超时不可信**：`maxWaitSec` 到点只是客户端不再等，后端任务可能仍在跑；现在 `jobId` 不落盘，
+  重试会重新 POST 生成重复 job（80/81/82/84/85 就是这样被重复转写的），而文案写的是「不会重复提交」。
+- **后端被长任务拖到不可达**：跑完 52 分钟任务后 `/healthz` 6 秒超时、`/v1/transcribe` 报 Failed to fetch。
+  此时扩展把「健康检查超时/连不上」也当成「没有 `browser=true`」，报「后端不支持页面取音（后端未升级）」——
+  文案误导；且检查结果被缓存 5 分钟（`browserCapCache`，含失败结果），这段时间重试都直接拒绝。
+  需要区分「不可达 / 超时 / 能力缺失」三种状态，且能力检查失败不要负缓存这么久。
+- **本机录音兜底不可靠**：日志里多次出现「已确认在播、开头也缓冲好，录音器仍 0 字节」；
+  不要把它当作后端不可用时的可靠后备。当时本机直链能拿到（detail-api），只是后端转写接口连不上。
+- **恢复靠人工**：后端不可达后需要用户手动重启；没有重启策略/持久队列时，排队中的任务会丢。
+
 ### 3.2 笔记库（IndexedDB）
 
 每次保存笔记（`save_note` / `video_note` / `douyin_note` / `douyin_batch` / `douyin_collection` / `bili_note` / `bili_batch` / `bili_collection` / `youtube_collection`）成功后，同一份 Markdown 与元信息
@@ -518,6 +538,30 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   `sliceBatchSection(md, awemeId)`（按 `来源：…/<id>` 或 `aweme_id: "<id>"` 切出合集里的那一条小节）。
 - **产物**：复用条目在合集里带 `> 复用：本机旧笔记（<时间> 保存，本次未重新取数；要重取传 reuse:false）`，
   摘要每条行尾带 `（复用）`、第 2 行末尾 `· 复用旧笔记 N 条`、断点提示前一句复用说明；复用条目计入 `完成度：完整 X`。
+
+### 3.7 后台任务（关电脑续跑，0.9.7，2026-12-16）
+
+> 目标：Chrome 提交 → 关 Chrome/电脑 → 后端继续 → 下次打开侧栏看进度/取回/重试。
+> **后端是事实源**：扩展不把 jobId 存进 `chrome.storage.local`；用同一个 token 调 `GET /v1/jobs` 就能列出来。
+> 本期不做：扩展自动更新（商店/企业策略，用户明确不做）、七段式学习笔记的服务端生成（用户 16:37 明确只看插件）。
+
+- **后端协议**（`D:/xiaozhai.dev/qcloud/douyin-helper`，单 worker、无 Redis）：
+  - `GET /v1/jobs?status&kind&request_id&limit&offset`：按当前 token 隔离，只回摘要；`has_more` 分页。
+  - `GET /v1/jobs/{id}?segments_offset&segments_limit`：分页结果（逐字稿 `segments` / OCR `ocr_segments`；截图保持全量）；不传分页参数仍全量。
+  - `POST /v1/jobs/{id}/retry`：失败且可恢复的任务复用同一 jobId 重新排队；`queued/running/done` 幂等返回；`not_resumable` / `source_missing` 返回 409。
+  - `POST /v1/transcribe|/v1/ocr|/v1/upload`：新增可选 `request_id`（同 token 同键返回已有 job，**不重复入队、不重复扣配额**，响应 `deduplicated:true`）；`/v1/transcribe` 另有可选 `label`。
+  - 任务记录新增 `token_id`（Bearer token 指纹）、`request_id`、`label`、`resume`、`attempts`；`public()` 不含 `token_id`/`resume`，`summary()` 不含正文。
+  - `resume` 只保存可恢复来源：**page_url（公开页）或上传临时文件路径**；签名媒体 URL 与 Referer/UA 不落盘。重启时 page_url 回队、upload 文件仍在则回队；不可恢复的明确 `failed: interrupted_by_restart`，不静默丢。
+  - 保留策略：`keep_jobs` 只裁剪终态任务；`queued/running` 永不裁剪。默认 `QUEUE_DEPTH=512`、`KEEP_JOBS=1000`；**生产 mf01 `.env` 需同步调大**，否则 300 条/200 条保留仍会撞旧值。
+- **扩展**：
+  - `douyin_transcript` 新增 `background` / `fresh` / `label` / `labels`。`background:true` 固定走后端 page_url，立即返回 jobId（不轮询/不开本机标签页/不录音）；必须给明确 `url/urls`，与 `engine:"local"` / `record:false` / `segments>1` 冲突会报错；单次最多 50 条，300 条=6×50。
+  - page_url 模式生成确定性 `request_id = douyin:transcript:page:<awemeId>:zh`（`fresh:true` 加随机后缀）；前台 page_url 调用也带同一口径；同批按 awemeId 先去重。直接 play_addr / B 站 / YouTube / OCR 客户端本期不发 request_id（列表仍可见/可保存/可重试）。
+  - 新工具 `backend_jobs`（在 `if (DOUYIN)` 闸门内）：`list` 摘要、`get` 分页（默认 50 段、上限 200、输出 >12000 字截断）、`save` 宿主侧按 200 段/页拉全量 → 渲染 Markdown → `persistNote`（正文不进模型；0 段/失败/5MB 超限拒绝）、`retry` 复用同一 jobId。工具数因此变为 24/30/32/38/39/42（侧栏基础 45），详见 §7。
+  - 侧栏新增 **⏳ 后台任务** dialog：状态筛选、刷新、加载更多、保存、重试；DOM 一律 `textContent`，无新权限。打开时拉列表；有 queued/running 时 5 秒自动刷新。
+  - 健康检查：`backendCapability` 区分未配置 / 连不上 / 超时 / HTTP / 无 `browser`；**只缓存成功**，失败不写 5 分钟负缓存；`engine:backend` 不可达时不再误报「未升级」。
+  - 超时文案统一改为「任务可能仍在后端运行；可在「后台任务」查看/重试（不要重复提交）」，不再承诺「不会重复提交」。
+- **测试**：`dev/test-backend-jobs.mjs` 58 项（本地 HTTP stub）；`dev/e2e-jobs.mjs` 18 项（真 Edge：列表/筛选/加载更多/保存下载+笔记库/重试/重开关侧栏）；后端 pytest 285 项。全量 19 套 Node = 3843 项。
+- **已知限制**：token 轮换后旧任务不在列表（按 jobId 直查仍可用；旧记录 `token_id` 为空不在列表）；签名媒体 URL 类任务重启后需重提；上传任务仅在文件仍存在时可恢复；单 worker 串行，长视频仍会排队；`self_diag` 仍只报告后端可达性，页面取音能力由 `backendCapability`/逐字稿路径判断。
 
 ---
 
@@ -804,7 +848,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 1. **真实站点实测**（最该做）：超复杂 DOM、广告/支付 SDK 层层嵌套、需要登录态的站点 —— 测试页覆盖不到，
    只能真人上手。发现的问题按第 8 节约定给可验证判据、补成 fixture。
-2. **CI**：3785 单测 + 4 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
+2. **CI**：3843 单测 + 5 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
    E2E 需要 Edge + `DEEPSEEK_API_KEY`，要么只本地跑，要么自托管 runner。
 3. **标签页分组（tab groups）**：未做，需加 `tabGroups` 权限（属于新能力，不是修 bug）。
 4. **全局快捷键**：`manifest` 没有 `commands` 字段，现在只能点工具栏图标开侧栏。
@@ -816,6 +860,11 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 ### 候选（还没排期，想到就记这里）
 
 - 会话列表按时间分组/置顶、成本按模型分档估算、Skill 更新提示。
+- **【注意】抖音「并发 3」是日志里的经验稳定档位，不是官方上限**：2026-12-15 三先生处理日志里，
+  并发 5 + 长视频的 9 条中有 7 条超时；这 7 条改成并发 3 + `maxWaitSec 600` 后 7/7 成功。
+  更早的短视频批次并发 4 的 7 条、并发 5 的 8 条也曾全部成功，说明真正相关的是「长视频 + 队列」。
+  代码里 `concurrency` 仍是 1–100（默认 4），**不要据此硬编码**；长视频（>15 分钟）单独串行。
+  完整实测数据与其它踩坑见 §3.1「并发与长视频实测」。
 
 ### P1 · 明确不做
 
@@ -852,7 +901,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 三层测试直接 `import` 仓库里的源码，**完全不读 `dist/`** —— 所以测试全绿也证明不了
 浏览器里跑的是新代码。反过来，改了源码忘了重载，现象就是「一点效果都没有」。
-（运行时报错也只有侧栏页自己的控制台看得到 —— 四套 E2E 现在都会断言「没有未捕获异常」，但仍不抓 console.error。）
+（运行时报错也只有侧栏页自己的控制台看得到 —— 五套 E2E 现在都会断言「没有未捕获异常」；`dev/e2e-jobs.mjs` 还收集 `console.error`。）
 
 ### 6.1 纯逻辑（秒级，改完先跑这个）
 
@@ -903,6 +952,7 @@ powershell -File dev/start-edge.ps1 -Fresh
 node dev/e2e-frames.mjs 9333     # 跨域 iframe，33 项，不调模型（免费）
 node dev/e2e-windows.mjs 9333    # 跨窗口，17 项，不调模型（免费）
 node dev/e2e-video.mjs 9333      # YouTube 字幕 → 笔记，27 项，不调模型（免费，真打 YouTube）
+node dev/e2e-jobs.mjs 9333       # 后台任务 dialog：列表/筛选/加载更多/保存/重试/重开，18 项，不调模型（本地 mock 后端）
 node dev/e2e-edge.mjs 9333       # 模型端到端 + 双击/手势直驱，40 项，key 从 .env 读
 
 # d. 收尾
@@ -937,17 +987,17 @@ taskkill /PID <pid> /T /F
 
 ```
 commit      以 git log -1 为准（工作区：笔记自动分目录：下载目录/视频笔记/<平台>/<日期> 或 folder 主题目录、笔记库 folder 字段、downloads 权限）
-version     0.9.6（manifest.json 与文档一致；发版统一 bump）
+version     0.9.7（manifest.json 与文档一致；发版统一 bump）
 dist/       38 个条目（35 个文件），约 1243 KB（1,272,937 字节；含 icons/ 四张图、offscreen.html/js、cdp.js / debug-log.js / recorder.js / errors.js、notes.js / notes-store.js、bilibili.js）
-工具数      makeHost().tools 实测：24（不加载 douyin / bilibili / video / notes，dev/test-host.mjs 锁）/ 30（只加载 bilibili）/ 31（只加载 douyin）/ 37（douyin + bilibili）/ 38（再 + video）/ 41（再 + 笔记库 = 侧栏真实形态）；
-            侧栏再补 web_search / read_url / load_skill → 44 个基础工具；开发者模式再 +10（devtools_* 5 + debug_* 5）= 54
-测试        19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 404 + 176 + 133 + 547 + 203 + 49 + 162 = 3785 单测（18 套）；57 页面断言；33 跨域 frame；17 跨窗口；27 YouTube 字幕；40 模型 E2E
+工具数      makeHost().tools 实测：24（不加载 douyin / bilibili / video / notes，dev/test-host.mjs 锁）/ 30（只加载 bilibili）/ 32（只加载 douyin，含 backend_jobs）/ 38（douyin + bilibili）/ 39（再 + video）/ 42（再 + 笔记库 = 侧栏真实形态）；
+            侧栏再补 web_search / read_url / load_skill → 45 个基础工具；开发者模式再 +10（devtools_* 5 + debug_* 5）= 55
+测试        19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 404 + 176 + 133 + 547 + 203 + 49 + 162 + 58 = 3843 单测（19 套）；57 页面断言（历史）；33 跨域 frame（本次重跑）；17 跨窗口（本次重跑）；YouTube 字幕 16/27（本次重跑，11 个上游/已登记失败）；40 模型 E2E（历史未重跑）；后台任务真 Edge E2E 18（本次实跑）
             （逐字稿与画面 OCR 只用桩，不联网；真机带 token 的端到端未验证）
 ```
 
 **改完代码请回来更新本节**（commit / 数字 / 行号）—— 这里最容易过时。
 
-<!-- std: STD-110 | SemVer 2.0.0（兼容语义）| 0.9.6 已 bump manifest：新增工具与录音路径切换属向后兼容 -->
+<!-- std: STD-110 | SemVer 2.0.0（兼容语义）| 0.9.7 已 bump manifest：新增后台任务/工具属向后兼容 -->
 
 **测试用的 Edge 实例是临时的**：`dev/start-edge.ps1` 默认 `--user-data-dir=%TEMP%\dsh-e2e-profile`，
 跑完应该 `taskkill` 掉。日常使用的是 Chrome 里加载的 `dist/`，两者互不影响。
