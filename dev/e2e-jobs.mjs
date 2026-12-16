@@ -191,6 +191,13 @@ async function openPanel(extId) {
   `);
   return { target, pp };
 }
+async function setSettings(pp, patch) {
+  return pp.evalAsync(`
+    const cur = await chrome.storage.local.get(['settings']);
+    await chrome.storage.local.set({ settings: Object.assign({}, cur.settings || {}, ${JSON.stringify(patch)}) });
+    return true;
+  `);
+}
 
 try {
   console.log('\n[0] 识别扩展');
@@ -221,6 +228,10 @@ try {
     String(await pp.evalAsync("return document.querySelectorAll('#jobList .job-row').length")));
   const meta1 = await pp.evalAsync("return { open: document.querySelector('#jobs').open, count: document.querySelector('#jobCount').textContent, more: !document.querySelector('#jobMore').hidden };");
   ok('dialog 打开、计数 101、加载更多可见', meta1.open === true && meta1.count.includes('101') && meta1.more === true, JSON.stringify(meta1));
+  const firstRow = await pp.evalAsync("return (document.querySelector('#jobList .job-row') || {}).textContent || ''");
+  ok('列表行显示状态/来源/段数/耗时/时间',
+    ['完成', '来源', '逐字稿', '耗时', '创建', '任务 ID'].every((x) => firstRow.includes(x)),
+    firstRow.slice(0, 220));
 
   console.log('\n[3] 状态筛选');
   await pp.evalAsync("const s = document.querySelector('#jobFilter'); s.value = 'failed'; s.dispatchEvent(new Event('change', { bubbles: true })); return true;");
@@ -304,7 +315,21 @@ try {
   console.log('\n[7] 页面无未捕获异常 / console.error');
   const errors = await reopened.pp.evalAsync('return Array.isArray(window.__e2eErrors) ? window.__e2eErrors : ["missing handler"]');
   ok('无未捕获异常/console.error', Array.isArray(errors) && errors.length === 0, JSON.stringify(errors).slice(0, 300));
-  try { reopened.pp.ws.close(); } catch (_) {}
+
+  console.log('\n[8] 未配置 token / 后端不可达：明确错误，不崩');
+  await setSettings(reopened.pp, { douyinToken: '' });
+  const noToken = await openPanel(extId);
+  await noToken.pp.evalAsync('window.__APP__.openJobs(); return true;');
+  ok('token 未配置 → 明确中文错误',
+    await waitExpr(noToken.pp, "return /未配置/.test(document.querySelector('#jobList').textContent)"));
+  await setSettings(noToken.pp, { douyinToken: TOKEN, douyinBackend: 'http://127.0.0.1:1' });
+  const down = await openPanel(extId);
+  await down.pp.evalAsync('window.__APP__.openJobs(); return true;');
+  ok('后端不可达 → 明确错误',
+    await waitExpr(down.pp, "return /无法读取后台任务/.test(document.querySelector('#jobList').textContent)"));
+  const downErrors = await down.pp.evalAsync('return Array.isArray(window.__e2eErrors) ? window.__e2eErrors : ["missing handler"]');
+  ok('错误状态下仍无未捕获异常', Array.isArray(downErrors) && downErrors.length === 0, JSON.stringify(downErrors).slice(0, 300));
+  try { down.pp.ws.close(); } catch (_) {}
 } catch (err) {
   fail++;
   console.log('  ✗ 测试运行异常：' + String((err && err.stack) || err));

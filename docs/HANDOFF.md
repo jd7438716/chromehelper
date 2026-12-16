@@ -10,7 +10,7 @@
 
 ## 接手先看这 5 行
 
-- 当前版本 `0.9.7`；本次实测绿：3843 单测（19 套；含笔记库 133、命令面板 62、B 站 547、YouTube 797、页面录音 203、调试日志 49、失败语义 162、后台任务 58）+ 后端 pytest 285 + 后台任务真 Edge E2E 18；既有 E2E 重跑：跨域 frame 33、跨窗口 17 全绿；YouTube 字幕 16/27（上游 timedtext 空内容/PO token + 已登记的无字幕失效组）；`e2e-edge` 40 项未重跑（会真实调模型）
+- 当前版本 `0.9.7`；本次实测绿：3857 单测（19 套；含笔记库 133、命令面板 62、B 站 547、YouTube 797、页面录音 203、调试日志 49、失败语义 162、后台任务 72）+ 后端 pytest 290 + 后台任务真 Edge E2E 22；既有 E2E 重跑：跨域 frame 33、跨窗口 17 全绿；YouTube 字幕 16/27（上游 timedtext 空内容/PO token + 已登记的无字幕失效组）；`e2e-edge` 40 项未重跑（会真实调模型）
 - 想改东西：先读 **第 4 节铁律**（8 条，全是踩坑换来的），再看 **第 2 节「想改什么去哪」**表
 - 改完验证：`第 6 节` 四套命令，**测试通过 ≠ 浏览器里是新代码**（6.0 讲原因）
 - 现在还没做的：**第 5 节 ⬜ 未完成**（最该做的是"真实站点实测"，只能真人跑）
@@ -38,7 +38,7 @@ node dev/build.mjs
 # 3. 填 key：侧栏 ⚙ → DeepSeek API Key → 保存
 #    key 存在 chrome.storage.local，产品代码里没有任何密钥
 
-# 4. 验证没坏（纯逻辑十九套，全部应绿：19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 404 + 176 + 133 + 547 + 203 + 49 + 162 + 58 = 3843）
+# 4. 验证没坏（纯逻辑十九套，全部应绿：19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 404 + 176 + 133 + 547 + 203 + 49 + 162 + 72 = 3857）
 node dev/test-compact.mjs    # 19
 node dev/test-skills.mjs     # 28（新增 bilibili-to-markdown 多一条解析断言）
 node dev/test-sessions.mjs   # 31
@@ -57,7 +57,7 @@ node dev/test-bilibili.mjs  # 547（B 站：链接/BV/短链 / state 归一与�
 node dev/test-recorder.mjs  # 203（标签页录音：消息协议 / MediaRecorder 分片与停止 / 错误码 / 宿主接线 / 页面内 captureStream 路径 / 选 <video>·在播确认（含 ended 续播）·seek 后等缓冲·recordStop 复原选中元素）
 node dev/test-debug-log.mjs # 49（调试日志：脱敏（token / authorization / cookie / URL query）/ 环形缓冲与上限 / debug_* 工具与 Markdown 导出）
 node dev/test-errors.mjs    # 162（失败语义：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / 页范围·空批两码 / self_diag·debug_export 计数接线）
-node dev/test-backend-jobs.mjs # 58（后台任务：background 立即返回 / request_id 幂等 / 同批去重 / 健康检查不负缓存 / 列表分页 / 453 段完整保存 / OCR / retry / 旧后端 404 / UI 接线）
+node dev/test-backend-jobs.mjs # 72（后台任务：background 立即返回 / request_id 幂等 / 同批去重 / 健康检查（含超时）/ 列表分页 / get 默认·上限·截断 / 453 段完整保存 / OCR / B站·YouTube / retry / 旧后端 404 / UI 接线）
 ```
 
 真浏览器端到端见第 6 节（需要额外起 Edge 实例）。
@@ -560,7 +560,7 @@ sidepanel.html/.css/.js   侧栏 UI + agent 运行时（全部跑在扩展页里
   - 侧栏新增 **⏳ 后台任务** dialog：状态筛选、刷新、加载更多、保存、重试；DOM 一律 `textContent`，无新权限。打开时拉列表；有 queued/running 时 5 秒自动刷新。
   - 健康检查：`backendCapability` 区分未配置 / 连不上 / 超时 / HTTP / 无 `browser`；**只缓存成功**，失败不写 5 分钟负缓存；`engine:backend` 不可达时不再误报「未升级」。
   - 超时文案统一改为「任务可能仍在后端运行；可在「后台任务」查看/重试（不要重复提交）」，不再承诺「不会重复提交」。
-- **测试**：`dev/test-backend-jobs.mjs` 58 项（本地 HTTP stub）；`dev/e2e-jobs.mjs` 18 项（真 Edge：列表/筛选/加载更多/保存下载+笔记库/重试/重开关侧栏）；后端 pytest 285 项。全量 19 套 Node = 3843 项。
+- **测试**：`dev/test-backend-jobs.mjs` 72 项（本地 HTTP stub）；`dev/e2e-jobs.mjs` 22 项（真 Edge：列表/筛选/加载更多/保存下载+笔记库/重试/重开关侧栏/elapsed/未配置·不可达错误态）；后端 pytest 290 项。全量 19 套 Node = 3857 项。
 - **已知限制**：token 轮换后旧任务不在列表（按 jobId 直查仍可用；旧记录 `token_id` 为空不在列表）；签名媒体 URL 类任务重启后需重提；上传任务仅在文件仍存在时可恢复；单 worker 串行，长视频仍会排队；`self_diag` 仍只报告后端可达性，页面取音能力由 `backendCapability`/逐字稿路径判断。
 
 ---
@@ -848,7 +848,7 @@ frame 的隔离世界注册表里，所以宿主必须知道「这个 id 是哪�
 
 1. **真实站点实测**（最该做）：超复杂 DOM、广告/支付 SDK 层层嵌套、需要登录态的站点 —— 测试页覆盖不到，
    只能真人上手。发现的问题按第 8 节约定给可验证判据、补成 fixture。
-2. **CI**：3843 单测 + 5 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
+2. **CI**：3857 单测 + 5 套 E2E 全靠手跑。建议接 GitHub Actions：单测零依赖可直接跑；
    E2E 需要 Edge + `DEEPSEEK_API_KEY`，要么只本地跑，要么自托管 runner。
 3. **标签页分组（tab groups）**：未做，需加 `tabGroups` 权限（属于新能力，不是修 bug）。
 4. **全局快捷键**：`manifest` 没有 `commands` 字段，现在只能点工具栏图标开侧栏。
@@ -952,7 +952,7 @@ powershell -File dev/start-edge.ps1 -Fresh
 node dev/e2e-frames.mjs 9333     # 跨域 iframe，33 项，不调模型（免费）
 node dev/e2e-windows.mjs 9333    # 跨窗口，17 项，不调模型（免费）
 node dev/e2e-video.mjs 9333      # YouTube 字幕 → 笔记，27 项，不调模型（免费，真打 YouTube）
-node dev/e2e-jobs.mjs 9333       # 后台任务 dialog：列表/筛选/加载更多/保存/重试/重开，18 项，不调模型（本地 mock 后端）
+node dev/e2e-jobs.mjs 9333       # 后台任务 dialog：列表/筛选/加载更多/保存/重试/重开/错误态，22 项，不调模型（本地 mock 后端）
 node dev/e2e-edge.mjs 9333       # 模型端到端 + 双击/手势直驱，40 项，key 从 .env 读
 
 # d. 收尾
@@ -991,7 +991,7 @@ version     0.9.7（manifest.json 与文档一致；发版统一 bump）
 dist/       38 个条目（35 个文件），约 1243 KB（1,272,937 字节；含 icons/ 四张图、offscreen.html/js、cdp.js / debug-log.js / recorder.js / errors.js、notes.js / notes-store.js、bilibili.js）
 工具数      makeHost().tools 实测：24（不加载 douyin / bilibili / video / notes，dev/test-host.mjs 锁）/ 30（只加载 bilibili）/ 32（只加载 douyin，含 backend_jobs）/ 38（douyin + bilibili）/ 39（再 + video）/ 42（再 + 笔记库 = 侧栏真实形态）；
             侧栏再补 web_search / read_url / load_skill → 45 个基础工具；开发者模式再 +10（devtools_* 5 + debug_* 5）= 55
-测试        19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 404 + 176 + 133 + 547 + 203 + 49 + 162 + 58 = 3843 单测（19 套）；57 页面断言（历史）；33 跨域 frame（本次重跑）；17 跨窗口（本次重跑）；YouTube 字幕 16/27（本次重跑，11 个上游/已登记失败）；40 模型 E2E（历史未重跑）；后台任务真 Edge E2E 18（本次实跑）
+测试        19 + 28 + 31 + 51 + 185 + 62 + 797 + 104 + 441 + 151 + 242 + 404 + 176 + 133 + 547 + 203 + 49 + 162 + 72 = 3857 单测（19 套）；57 页面断言（历史）；33 跨域 frame（本次重跑）；17 跨窗口（本次重跑）；YouTube 字幕 16/27（本次重跑，11 个上游/已登记失败）；40 模型 E2E（历史未重跑）；后台任务真 Edge E2E 22（本次实跑）
             （逐字稿与画面 OCR 只用桩，不联网；真机带 token 的端到端未验证）
 ```
 

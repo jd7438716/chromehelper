@@ -290,7 +290,7 @@ node dev/test-bilibili.mjs   # B 站：链接/BV/短链 / state 归一与身份 
 node dev/test-recorder.mjs   # 标签页录音：消息协议 / MediaRecorder 分片 / 停止与错误码 / 宿主接线 / 页面内 captureStream 路径 / 选 <video>·在播确认（含 ended 续播）·seek 后等缓冲·recordStop 复原选中元素 / 隐藏页与失败态恢复 / 失败释放捕获流（203 项）
 node dev/test-debug-log.mjs  # 本机调试日志：脱敏（token/authorization/cookie/query）/ 环形缓冲 / debug_* 工具与导出（49 项）
 node dev/test-errors.mjs     # 失败语义统一：6 类真实样本 / code 优先 / 幂等与截断 / 表与 README 同源 / self_diag·debug_export 计数接线（162 项）
-node dev/test-backend-jobs.mjs # 后台任务：background 立即返回 / request_id 幂等 / 同批去重 / 健康检查不负缓存 / 列表分页 / 453 段完整保存 / OCR / retry / 旧后端 404 / UI 接线（58 项）
+node dev/test-backend-jobs.mjs # 后台任务：background 立即返回 / request_id 幂等 / 同批去重 / 健康检查不负缓存 / 列表分页 / get 默认·上限·截断 / 453 段完整保存 / OCR / B站·YouTube / retry / 旧后端 404 / UI 接线（72 项）
 node dev/probe.mjs           # DeepSeek 能力探针（端点差异、混合工具、流式结构）
 node dev/probe-douyin-detail.mjs 9222  # 真机探针：作品页内同源详情接口能否取到 play_addr（只读；port 缺省依次试 9222/9223）
 node dev/probe-attach-record.mjs   # 真机 attach 现有 Chrome：验证 seek 后能录、双标签并行（只开/关自己的标签；前置见 §attach）
@@ -310,7 +310,7 @@ powershell -File dev/start-edge.ps1 -Fresh     # 打印 pid 与调试端口（�
 node dev/e2e-frames.mjs 9333                   # 跨域 iframe：33 项，不调模型、免费
 node dev/e2e-windows.mjs 9333                  # 跨窗口：17 项，不调模型、免费
 node dev/e2e-video.mjs 9333                    # YouTube 字幕 → 笔记：27 项，不调模型、免费
-node dev/e2e-jobs.mjs 9333                     # 后台任务 dialog：列表/筛选/加载更多/保存/重试/重开：18 项，不调模型、免费
+node dev/e2e-jobs.mjs 9333                     # 后台任务 dialog：列表/筛选/加载更多/保存/重试/重开/错误态：22 项，不调模型、免费
 node dev/e2e-edge.mjs 9333                     # 模型端到端：40 项，真实调 DeepSeek
 taskkill /PID <pid> /T /F                      # 用完关掉
 ```
@@ -366,7 +366,7 @@ node dev/probe-attach-record.mjs --video "<url>"        # 换别的作品
 - 流式解析、多轮工具循环、证据驱动的拒绝执行（比价发现贵 60% 就不下单）
 - 审批闭环：支付类点击 → 确认卡 → 允许 / 拒绝后模型如实回报"页面保持原状"；三档权限、站点规则、「本站点始终允许」均实测生效
 - 增量快照、上下文压缩、DOM 穿透（57 项）、跨域 iframe（33 项）、跨窗口（17 项）、跨标签四个工具、双击 / 拖拽 / 悬停 / 右键 / 中键 / 长按 / 轨迹 / 滚轮 / 键盘 / 选区（host 层实测）
-- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕 E2E 本次 16/27（上游 `timedtext` 空内容/PO token；`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，见 knownConflicts）、**3843 项单测**全通过（19 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact / backend-jobs）、**后台任务 E2E 18 项**（真 Edge 扩展页：列表/筛选/加载更多/保存/重试/重开）
+- 会话导出 / 搜索 / 用量与费用估算、消息复制 / 编辑重发 / 重试 / 重命名、模型端到端 40/40、YouTube 字幕 E2E 本次 16/27（上游 `timedtext` 空内容/PO token；`dev/e2e-video.mjs` 的「无字幕必须报错」组已随 ASR 升级失效，见 knownConflicts）、**3857 项单测**全通过（19 套：host / douyin-page / douyin-transcript / douyin-ocr / douyin / douyin-collection / bilibili / notes / commands / video / youtube-media / recorder / debug-log / errors / agent / skills / sessions / compact / backend-jobs）、**后台任务 E2E 22 项**（真 Edge 扩展页：列表/筛选/加载更多/保存/重试/重开/未配置·不可达错误态/elapsed 显示）
 - `chrome --pack-extension` 打包成功
 
 **尚未验证**

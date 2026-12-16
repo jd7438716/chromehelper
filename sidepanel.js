@@ -2238,6 +2238,15 @@
     if (!Number.isFinite(n) || n <= 0) return '';
     try { return new Date(n * 1000).toLocaleString('zh-CN', { hour12: false }); } catch (_) { return ''; }
   }
+  function jobElapsed(j) {
+    const ms = Number(j && j.elapsed_ms);
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    if (ms < 1000) return Math.round(ms) + 'ms';
+    const sec = ms / 1000;
+    if (sec < 60) return sec.toFixed(1) + 's';
+    const m = Math.floor(sec / 60);
+    return m + 'm' + Math.round(sec % 60) + 's';
+  }
   function jobDefaultTags(j) {
     return ['后台任务', jobSourceLabel(j && j.source_host)];
   }
@@ -2271,6 +2280,7 @@
       const meta = [];
       meta.push('来源 ' + String(j.source_host || '-'));
       meta.push(jobCounts(j));
+      if (jobElapsed(j)) meta.push('耗时 ' + jobElapsed(j));
       if (j.created_at) meta.push('创建 ' + jobTime(j.created_at));
       if (j.finished_at) meta.push('完成 ' + jobTime(j.finished_at));
       if (j.error) meta.push('错误 ' + String(j.error).slice(0, 100));

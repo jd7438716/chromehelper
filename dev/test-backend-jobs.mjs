@@ -34,6 +34,9 @@ const OCR = 'b'.repeat(32);
 const FAILED = 'c'.repeat(32);
 const EMPTY = 'd'.repeat(32);
 const RETRY = 'e'.repeat(32);
+const BIG = 'f'.repeat(32);
+const BILI = '1'.repeat(32);
+const YT = '2'.repeat(32);
 
 const segs = (n) => Array.from({ length: n }, (_, i) => ({ start: i, end: i + 1, text: 't' + i }));
 
@@ -77,8 +80,30 @@ const retryJob = {
   elapsed_ms: 9000, attempts: 1, segments: null, ocr_segments: null, screenshots: null,
   error: 'boom', resumable: true,
 };
+const bigJob = {
+  id: BIG, status: 'done', kind: 'transcribe', lang: 'zh', label: '长文本',
+  source_host: 'www.douyin.com', request_id: 'fixed-big',
+  created_at: 1760000000, started_at: 1760000001, finished_at: 1760000010,
+  elapsed_ms: 9000, attempts: 1,
+  segments: Array.from({ length: 60 }, (_, i) => ({ start: i, end: i + 1, text: 'x'.repeat(300) })),
+  ocr_segments: null, screenshots: null, error: null, resumable: false,
+};
+const biliJob = {
+  id: BILI, status: 'done', kind: 'transcribe', lang: 'zh', label: 'B站测试',
+  source_host: 'www.bilibili.com', request_id: 'fixed-bili',
+  created_at: 1760000000, started_at: 1760000001, finished_at: 1760000010,
+  elapsed_ms: 9000, attempts: 1, segments: [{ start: 0, end: 1, text: 'bili' }],
+  ocr_segments: null, screenshots: null, error: null, resumable: false,
+};
+const ytJob = {
+  id: YT, status: 'done', kind: 'transcribe', lang: 'en', label: 'YouTube测试',
+  source_host: 'www.youtube.com', request_id: 'fixed-yt',
+  created_at: 1760000000, started_at: 1760000001, finished_at: 1760000010,
+  elapsed_ms: 9000, attempts: 1, segments: [{ start: 0, end: 1, text: 'yt' }],
+  ocr_segments: null, screenshots: null, error: null, resumable: false,
+};
 
-const jobs = new Map([longJob, ocrJob, failedJob, emptyJob, retryJob].map((j) => [j.id, j]));
+const jobs = new Map([longJob, ocrJob, failedJob, emptyJob, retryJob, bigJob, biliJob, ytJob].map((j) => [j.id, j]));
 const byRequest = new Map();
 const srvState = {
   health: { status: 200, body: { ok: true, browser: true } },
@@ -149,6 +174,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (path === '/healthz') {
+    if (srvState.health.hang) {
+      // 模拟健康检查超时：不返回响应，让宿主的 6 秒 fetchJson 预算触发。
+      setTimeout(() => { try { res.destroy(); } catch (_) {} }, 8000);
+      return;
+    }
     send(res, srvState.health.status, srvState.health.body);
     return;
   }
@@ -279,7 +309,7 @@ function makeEnv(base, token) {
     onLog: () => {},
     getSettings: () => ({}),
   });
-  return { host, state, chromeCalls };
+  return { host, state, chromeCalls, s };
 }
 
 async function runTool(env, name, input) {
@@ -338,6 +368,30 @@ console.log('[2] request_id 幂等 / fresh / 同批去重');
     String(r4.out || r4.msg).split('\n').slice(0, 3).join(' | '));
   eq('同批只创建一个 job', srvState.created, beforeBatch + 1);
   eq('同批不碰标签页', env.chromeCalls.tabs, 0);
+}
+
+/* ── [2b] 超过 50 条 / 单条解析失败不影响同批 ─────────────────────────────── */
+console.log('[2b] >50 提示 / 单条失败不拖垮同批');
+{
+  const over = await runTool(env, 'douyin_transcript', {
+    background: true,
+    urls: Array.from({ length: 51 }, () => ID1),
+  });
+  ok('超过 50 只提交前 50 且明确提示',
+    over.ok === true && /单次后台提交最多 50 条/.test(String(over.out || ''))
+    && /批内重复跳过 49/.test(String(over.out || '')),
+    String(over.out || over.msg).split('\n').slice(0, 4).join(' | '));
+
+  const mixed = await runTool(env, 'douyin_transcript', {
+    background: true,
+    urls: [ID2, 'not-a-douyin-link'],
+    labels: ['可用', '坏链接'],
+  });
+  ok('单条解析失败不中断同批（1 成功 1 失败）',
+    mixed.ok === true && /已受理 1/.test(String(mixed.out || ''))
+    && /失败 1/.test(String(mixed.out || ''))
+    && /not-a-douyin-link/.test(String(mixed.out || '')),
+    String(mixed.out || mixed.msg).split('\n').slice(0, 4).join(' | '));
 }
 
 /* ── [3] background 选项冲突 / 缺明确链接 ───────────────────────────────── */
@@ -406,6 +460,15 @@ console.log('[4] 健康检查（失败不缓存 / no-browser / 不可达）');
   const env4 = makeEnv('http://127.0.0.1:' + deadPort, TOKEN);
   const r5 = await runTool(env4, 'douyin_transcript', { background: true, url: ID1 });
   ok('端口关闭 → 报后端连不上', r5.ok === false && /后端连不上/.test(r5.msg), r5.msg.slice(0, 140));
+  const r5b = await runTool(env4, 'douyin_transcript', { url: ID1, record: true, engine: 'backend' });
+  ok('engine:backend 连不上 → 不再误报「未升级」',
+    r5b.ok === false && /后端连不上/.test(r5b.msg) && !/未升级/.test(r5b.msg), r5b.msg.slice(0, 140));
+
+  const env5 = makeEnv(BASE, TOKEN);
+  srvState.health = { status: 200, body: { ok: true, browser: true }, hang: true };
+  const r6 = await runTool(env5, 'douyin_transcript', { background: true, url: ID1 });
+  ok('健康检查超时 → 明确报超时', r6.ok === false && /后端健康检查超时/.test(r6.msg), r6.msg.slice(0, 140));
+  srvState.health = { status: 200, body: { ok: true, browser: true } };
 }
 
 /* ── [5] backend_jobs list / get ─────────────────────────────────────────── */
@@ -426,12 +489,30 @@ console.log('[5] backend_jobs 列表与分页读取');
   const getReq = srvState.requests.filter((x) => x.path === '/v1/jobs/' + LONG && x.method === 'GET'
     && x.query.segments_limit).pop();
   eq('get 带分页参数', [getReq.query.segments_offset, getReq.query.segments_limit], ['1', '2']);
+
+  const d = await runTool(env, 'backend_jobs', { action: 'get', jobId: LONG });
+  ok('get 默认只取 50 段', /本页 50 \/ 共 453/.test(String(d.out || '')) && /还有下一页/.test(String(d.out || '')),
+    String(d.out || d.msg).slice(0, 160));
+  const dReq = srvState.requests.filter((x) => x.path === '/v1/jobs/' + LONG && x.method === 'GET'
+    && x.query.segments_limit).pop();
+  eq('get 默认请求 limit=50', dReq.query.segments_limit, '50');
+
+  const m = await runTool(env, 'backend_jobs', { action: 'get', jobId: LONG, segmentsLimit: 9999 });
+  ok('get limit 夹到上限 200', /本页 200 \/ 共 453/.test(String(m.out || '')));
+  const mReq = srvState.requests.filter((x) => x.path === '/v1/jobs/' + LONG && x.method === 'GET'
+    && x.query.segments_limit).pop();
+  eq('get 上限请求 limit=200', mReq.query.segments_limit, '200');
+
+  const t = await runTool(env, 'backend_jobs', { action: 'get', jobId: BIG });
+  ok('get 输出超过 12000 字截断', /本页输出已截断/.test(String(t.out || ''))
+    && String(t.out || '').length < 13000, 'len=' + String(t.out || '').length);
 }
 
 /* ── [6] save：453 段完整保存 + 拒绝失败/空结果 ─────────────────────────── */
 console.log('[6] save：完整保存与拒绝空结果');
 {
   const beforeNotes = env.state.notes.length;
+  const reqStart = srvState.requests.length;
   const r = await runTool(env, 'backend_jobs', { action: 'save', jobId: LONG, tags: ['逐字稿', '测试'], filename: 'long.md' });
   ok('save 成功', r.ok === true && /已保存任务结果：long\.md/.test(String(r.out || ''))
     && /453 段逐字稿/.test(String(r.out || '')), String(r.out || r.msg).slice(0, 180));
@@ -440,7 +521,7 @@ console.log('[6] save：完整保存与拒绝空结果');
   ok('笔记已写入宿主', env.state.notes.length === beforeNotes + 1 && note && note.name === 'long.md');
   ok('笔记包含首尾段', note && note.text.indexOf('t0') >= 0 && note.text.indexOf('t452') >= 0);
   ok('笔记 frontmatter 标明 task/job', note && /^job_id: /m.test(note.text) && /^segments: 453$/m.test(note.text));
-  const pageReqs = srvState.requests.filter((x) => x.path === '/v1/jobs/' + LONG && x.method === 'GET'
+  const pageReqs = srvState.requests.slice(reqStart).filter((x) => x.path === '/v1/jobs/' + LONG && x.method === 'GET'
     && x.query.segments_limit === '200');
   eq('完整保存按 200 段分页拉全', pageReqs.map((x) => x.query.segments_offset), ['0', '200', '400']);
 
@@ -470,6 +551,20 @@ console.log('[7] OCR 保存 / retry');
   ok('retry 是 POST 到 /retry', !!req);
 }
 
+/* ── [7b] 生产里已有的 B 站 / YouTube 任务也能取回与保存 ─────────────────── */
+console.log('[7b] B 站 / YouTube 任务取回与保存');
+{
+  for (const [name, job, source] of [['B 站', biliJob, 'bilibili'], ['YouTube', ytJob, 'youtube']]) {
+    const g = await runTool(env, 'backend_jobs', { action: 'get', jobId: job.id });
+    ok(`${name} 任务可取回`, g.ok === true && /来源：/.test(String(g.out || '')),
+      String(g.out || g.msg).slice(0, 100));
+    const s = await runTool(env, 'backend_jobs', { action: 'save', jobId: job.id, tags: ['外部', '测试'] });
+    const n = env.state.notes[env.state.notes.length - 1];
+    ok(`${name} 任务保存到本平台来源`, s.ok === true && n && n.meta && n.meta.source === source,
+      s.ok ? String(s.out).slice(0, 100) : s.msg.slice(0, 100));
+  }
+}
+
 /* ── [8] 旧后端 404 / token 不泄露 / UI 接线 ────────────────────────────── */
 console.log('[8] 旧后端降级 / token / UI 接线');
 {
@@ -483,6 +578,13 @@ console.log('[8] 旧后端降级 / token / UI 接线');
       .every((x) => x.auth === 'Bearer ' + TOKEN && !JSON.stringify(x.query).includes(TOKEN)));
   ok('UI/工具输出与保存内容不含 token',
     env.state.notes.every((n) => n.text.indexOf(TOKEN) < 0));
+
+  const timeoutTxt = env.s.DOUYIN.errorText('transcript-timeout');
+  const ocrTimeoutTxt = env.s.DOUYIN.errorText('ocr-timeout');
+  ok('超时文案指向后台任务且不再承诺「不会重复提交」',
+    timeoutTxt.includes('后台任务') && !timeoutTxt.includes('不会重复提交')
+    && ocrTimeoutTxt.includes('后台任务') && !ocrTimeoutTxt.includes('不会重复提交'),
+    timeoutTxt.slice(0, 100));
 
   const [html, js, css] = await Promise.all([
     readFile('sidepanel.html', 'utf8'),
